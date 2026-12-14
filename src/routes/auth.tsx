@@ -50,7 +50,7 @@ export const Route = createFileRoute("/auth")({
 });
 
 // Feature Flag: Ubah ke `true` jika ke depannya ingin mengaktifkan kembali tombol masuk/daftar via Akun Google
-const ENABLE_GOOGLE_AUTH = false;
+const ENABLE_GOOGLE_AUTH = true;
 
 function mapFirebaseAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code || "";
@@ -72,6 +72,15 @@ function mapFirebaseAuthError(err: unknown): string {
   }
   if (code === "auth/popup-closed-by-user") {
     return "Jendela login Google ditutup sebelum selesai.";
+  }
+  if (code === "auth/popup-blocked") {
+    return "Popup login Google diblokir oleh browser. Izinkan popup untuk situs ini lalu coba lagi.";
+  }
+  if (code === "auth/unauthorized-domain") {
+    return "Domain ini belum terdaftar di Authorized Domains Firebase Console.";
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Login dengan Google belum diaktifkan di Firebase Console (Authentication → Sign-in method).";
   }
   if (code === "auth/network-request-failed") {
     return "Koneksi jaringan gagal. Periksa internet Anda dan coba lagi.";

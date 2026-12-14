@@ -257,15 +257,20 @@ export const getMe = createServerFn({ method: "GET" })
       const firstDoc = firstSchoolSnap.docs[0];
       if (firstDoc) {
         currentSchoolId = firstDoc.id;
-        await db.collection("profiles").doc(userId).set(
-          {
-            id: userId,
-            email: userEmail,
-            school_id: currentSchoolId,
-            updated_at: new Date().toISOString(),
-          },
-          { merge: true },
-        );
+        const now = new Date().toISOString();
+        const initialFields: Record<string, unknown> = {
+          id: userId,
+          email: userEmail,
+          school_id: currentSchoolId,
+          updated_at: now,
+        };
+        if (!profSnap.exists) {
+          initialFields["role"] = role;
+          initialFields["status"] = "ACTIVE";
+          initialFields["name"] = typeof claims["name"] === "string" ? claims["name"] : "";
+          initialFields["created_at"] = now;
+        }
+        await db.collection("profiles").doc(userId).set(initialFields, { merge: true });
       }
     }
 
@@ -4830,23 +4835,52 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
       );
     }
 
-    const { db, resolveCallerAccess } = await getOps();
+    const { db, adminAuth, resolveCallerAccess } = await getOps();
     const caller = await resolveCallerAccess(db, context.userId, context.claims);
 
+    const existingSnap = await db.collection("profiles").doc(context.userId).get();
+    const existing = existingSnap.exists ? (existingSnap.data() as Record<string, unknown>) : null;
+    const isInitialOnboarding = !existing || !existing["phone"] || !existing["position"];
+
+    const now = new Date().toISOString();
+    const resolvedRole =
+      (typeof existing?.["role"] === "string" ? existing["role"] : null) ||
+      (caller.isSuperAdmin ? "SUPER_ADMIN" : caller.isAdmin ? "ADMIN" : "GURU");
+
     const updatePayload: Record<string, unknown> = {
+      id: context.userId,
       name: data.name,
       position: data.position,
       phone: data.phone,
+      role: resolvedRole,
+      status: (typeof existing?.["status"] === "string" ? existing["status"] : null) || "ACTIVE",
       ...(data.email ? { email: data.email } : {}),
-      updated_at: new Date().toISOString(),
+      ...(!existing?.["created_at"] ? { created_at: now } : {}),
+      updated_at: now,
     };
 
-    if (caller.isAdmin && data.schoolId) {
+    let resolvedSchoolId: string | null =
+      (typeof existing?.["school_id"] === "string" ? existing["school_id"] : null) ??
+      caller.schoolId ??
+      null;
+
+    if (data.schoolId && (caller.isAdmin || isInitialOnboarding)) {
+      const schoolSnap = await db.collection("schools").doc(data.schoolId).get();
+      if (!schoolSnap.exists) {
+        throw new Error("Sekolah mitra yang dipilih tidak ditemukan.");
+      }
       updatePayload["school_id"] = data.schoolId;
+      resolvedSchoolId = data.schoolId;
     }
 
     try {
       await db.collection("profiles").doc(context.userId).set(updatePayload, { merge: true });
+      await adminAuth.setCustomUserClaims(context.userId, {
+        role: resolvedRole,
+        schoolId: resolvedSchoolId,
+        isDemo: false,
+        isSuperAdmin: caller.isSuperAdmin,
+      });
     } catch (err: unknown) {
       throw new Error(getErrMsg(err, "Gagal memperbarui profil guru."));
     }
