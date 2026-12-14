@@ -52,3 +52,4 @@ scratch/supabase-export/
 firebase-debug.log
 firestore-debug.log
 ui-debug.log
+.env*
