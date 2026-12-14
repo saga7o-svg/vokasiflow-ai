@@ -1,19 +1,12 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
-import {
-  forecastSeries,
-  groupDemand,
-  toPoints,
-  type DemandPoint,
-  type ForecastResult,
-} from "@/lib/analytics";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
+import { forecastSeries, type DemandPoint, type ForecastResult } from "@/lib/analytics";
 import {
   analyzeCurriculumWithGemini,
   recommendNearestSchoolsWithGemini,
   matchSpecialSkillsStudentsWithGemini,
 } from "@/lib/gemini";
-
 import {
   DUMMY_SCHOOLS,
   DUMMY_COMPANIES,
@@ -23,6 +16,161 @@ import {
   DUMMY_USERS,
 } from "./demo-data";
 import { extractMetadata, embedMetadata, stripMetadata, mergeMetadata } from "./meta-serializer";
+
+interface SchoolDoc {
+  id: string;
+  name: string;
+  school_code: string;
+  address: string | null;
+  city: string | null;
+  province: string | null;
+  contact_name?: string | null;
+  contact_phone?: string | null;
+  mentor?: string | null;
+  partnership_type?: string | null;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface StudentDoc {
+  id: string;
+  school_id: string;
+  student_number: string;
+  name: string;
+  gender: string | null;
+  birth_date: string | null;
+  phone: string | null;
+  email: string | null;
+  competency: string;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+  batch_id?: string | null;
+  mentor?: string | null;
+  city?: string | null;
+  program_status?: string | null;
+  talent_pool_year?: string | null;
+  driving_r4?: string | null;
+  sim_a?: string | null;
+  sim_c?: string | null;
+  theory_score?: string | null;
+  interview_score?: string | null;
+  graduation_status?: string | null;
+}
+
+interface CompanyBranchDoc {
+  id: string;
+  branch_name: string;
+  address: string;
+  city?: string | null;
+  province?: string | null;
+  contact_person?: string | null;
+  phone?: string | null;
+  internCount?: number;
+}
+
+interface CompanyDoc {
+  id: string;
+  name: string;
+  company_code: string;
+  industry: string | null;
+  address: string | null;
+  city: string | null;
+  province: string | null;
+  contact_name: string | null;
+  contact_email: string | null;
+  contact_phone: string | null;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface CompanyQuotaDoc {
+  id: string;
+  company_id: string;
+  competency: string;
+  period: string;
+  quota: number;
+  used_quota: number;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface ProfileDoc {
+  id: string;
+  name: string;
+  email: string;
+  school_id: string | null;
+  role?: string;
+  phone?: string | null;
+  position?: string | null;
+  status: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface InternshipReportDoc {
+  id: string;
+  internship_id: string;
+  school_id?: string | null;
+  report_date: string;
+  activity: string;
+  achievement: string | null;
+  obstacles: string | null;
+  notes: string | null;
+  created_by: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+interface AttendanceDoc {
+  id: string;
+  internship_id: string;
+  school_id?: string | null;
+  date: string;
+  status: string;
+  check_in?: string | null;
+  check_out?: string | null;
+  notes: string | null;
+  created_at?: string;
+}
+
+interface EvaluationDoc {
+  id: string;
+  internship_id: string;
+  school_id?: string | null;
+  technical_score: number;
+  non_technical_score: number;
+  discipline_score: number;
+  attendance_score: number;
+  final_score: number;
+  evaluator_name: string | null;
+  notes: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+function getErrMsg(err: unknown, fallback = "Silakan coba lagi."): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (
+    typeof err === "object" &&
+    err !== null &&
+    "message" in err &&
+    typeof err.message === "string" &&
+    err.message
+  ) {
+    return err.message;
+  }
+  return fallback;
+}
+
+function getErrCode(err: unknown): string | undefined {
+  if (typeof err === "object" && err !== null && "code" in err && typeof err.code === "string") {
+    return err.code;
+  }
+  return undefined;
+}
 
 export function isDemoEmail(email?: string | null): boolean {
   if (!email) return false;
@@ -38,9 +186,6 @@ function assertNotDemo(context: { claims?: { email?: string } }) {
   }
 }
 
-import type { SupabaseClient } from "@supabase/supabase-js";
-import type { Database } from "@/integrations/supabase/types";
-
 export function isSuperAdminEmail(email?: string | null): boolean {
   if (!email) return false;
   const lower = email.toLowerCase().trim();
@@ -53,117 +198,87 @@ export function isSuperAdminEmail(email?: string | null): boolean {
   );
 }
 
-async function assertAdminRole(
-  supabase: SupabaseClient<Database>,
-  userId: string,
-  email?: string | null,
-): Promise<boolean> {
-  if (isSuperAdminEmail(email)) return true;
-  const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", userId);
-  const isAdmin = (roles ?? []).some(
-    (r: { role: string }) => r.role === "ADMIN" || (r.role as string) === "SUPER_ADMIN",
-  );
-  if (!isAdmin) {
+function assertAdminCaller(caller: { isAdmin: boolean }): void {
+  if (!caller.isAdmin) {
     throw new Error("Akses Ditolak: Tindakan ini memerlukan hak akses Administrator.");
   }
-  return true;
 }
 
-async function assertSuperAdminRole(
-  supabase: SupabaseClient<Database>,
-  userId: string,
-  email?: string | null,
-): Promise<boolean> {
-  if (isSuperAdminEmail(email)) return true;
-  try {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data: prof } = await supabaseAdmin
-      .from("profiles")
-      .select("email")
-      .eq("id", userId)
-      .maybeSingle();
-    if (prof?.email && isSuperAdminEmail(prof.email)) return true;
-    const { data: roles } = await supabaseAdmin
-      .from("user_roles")
-      .select("role")
-      .eq("user_id", userId);
-    const isSuperOrAdmin = (roles ?? []).some(
-      (r: { role: string }) => (r.role as string) === "SUPER_ADMIN" || r.role === "ADMIN",
-    );
-    if (isSuperOrAdmin) return true;
-  } catch {}
-
-  const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", userId);
-  const isSuperOrAdmin = (roles ?? []).some(
-    (r: { role: string }) => (r.role as string) === "SUPER_ADMIN" || r.role === "ADMIN",
-  );
-  if (!isSuperOrAdmin) {
+function assertSuperAdminCaller(caller: { isSuperAdmin: boolean; isAdmin: boolean }): void {
+  if (!caller.isSuperAdmin && !caller.isAdmin) {
     throw new Error("Akses Ditolak: Fitur Manajemen User hanya dapat diakses oleh Administrator.");
   }
-  return true;
+}
+
+async function getOps() {
+  const [{ getAdminDb, getAdminAuth }, ops, helpers] = await Promise.all([
+    import("@/integrations/firebase/admin.server"),
+    import("@/integrations/firebase/firestore-ops.server"),
+    import("@/integrations/firebase/firestore-helpers"),
+  ]);
+  return {
+    db: getAdminDb(),
+    adminAuth: getAdminAuth(),
+    ...ops,
+    ...helpers,
+  };
 }
 
 export const getMe = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
-    const { supabase, userId } = context;
-    const [{ data: profile }, { data: roles }] = await Promise.all([
-      supabase
-        .from("profiles")
-        .select("id,name,email,school_id,status,phone,position")
-        .eq("id", userId)
-        .maybeSingle(),
-      supabase.from("user_roles").select("role").eq("user_id", userId),
-    ]);
+    const { db, resolveCallerAccess } = await getOps();
+    const { userId, claims } = context;
+    const caller = await resolveCallerAccess(db, userId, claims);
 
-    const userEmail = profile?.email ?? context.claims?.email ?? "";
+    const profSnap = await db.collection("profiles").doc(userId).get();
+    const profile = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
+
+    const userEmail = (profile?.["email"] as string | undefined) ?? caller.email ?? "";
     const isSuperAdmin = isSuperAdminEmail(userEmail);
     const isDemoAdmin = userEmail.toLowerCase() === "admin@example.com";
     const isDemoGuru = userEmail.toLowerCase() === "guru@example.com";
     const isDemo = isDemoAdmin || isDemoGuru;
 
-    const hasAdminRole =
-      roles?.some((r) => r.role === "ADMIN" || (r.role as string) === "SUPER_ADMIN") ||
-      isDemoAdmin ||
-      isSuperAdmin;
-
     const role: "SUPER_ADMIN" | "ADMIN" | "GURU" = isSuperAdmin
       ? "SUPER_ADMIN"
-      : hasAdminRole
+      : caller.isAdmin || isDemoAdmin
         ? "ADMIN"
         : "GURU";
 
-    let currentSchoolId = profile?.school_id ?? null;
+    let currentSchoolId = (profile?.["school_id"] as string | null | undefined) ?? caller.schoolId;
 
     if (!currentSchoolId && (role === "GURU" || isDemoGuru)) {
-      const { data: firstSchool } = await supabase
-        .from("schools")
-        .select("id,name")
-        .order("created_at", { ascending: true })
+      const firstSchoolSnap = await db
+        .collection("schools")
+        .orderBy("created_at", "asc")
         .limit(1)
-        .maybeSingle();
-      if (firstSchool) {
-        currentSchoolId = firstSchool.id;
-        await supabase.from("profiles").update({ school_id: firstSchool.id }).eq("id", userId);
+        .get();
+      const firstDoc = firstSchoolSnap.docs[0];
+      if (firstDoc) {
+        currentSchoolId = firstDoc.id;
+        await db.collection("profiles").doc(userId).set(
+          {
+            id: userId,
+            email: userEmail,
+            school_id: currentSchoolId,
+            updated_at: new Date().toISOString(),
+          },
+          { merge: true },
+        );
       }
     }
 
     let schoolName: string | null = null;
     if (currentSchoolId) {
-      const { data: school } = await supabase
-        .from("schools")
-        .select("name")
-        .eq("id", currentSchoolId)
-        .maybeSingle();
-      schoolName = school?.name ?? null;
+      const schoolSnap = await db.collection("schools").doc(currentSchoolId).get();
+      schoolName = (schoolSnap.data()?.["name"] as string | undefined) ?? null;
     }
-
-    const rawProf = profile as { phone?: string | null; position?: string | null } | null;
 
     return {
       id: userId,
       name:
-        profile?.name ||
+        (profile?.["name"] as string | undefined) ||
         (isSuperAdmin
           ? "Super Admin (saga7o)"
           : isDemoAdmin
@@ -172,11 +287,11 @@ export const getMe = createServerFn({ method: "GET" })
               ? "Guru Pembimbing"
               : ""),
       email: userEmail,
-      phone: rawProf?.phone ?? null,
-      position: rawProf?.position ?? null,
-      schoolId: currentSchoolId,
+      phone: (profile?.["phone"] as string | null | undefined) ?? null,
+      position: (profile?.["position"] as string | null | undefined) ?? null,
+      schoolId: currentSchoolId ?? null,
       schoolName,
-      status: profile?.status ?? "ACTIVE",
+      status: (profile?.["status"] as string | undefined) ?? "ACTIVE",
       role,
       isSuperAdmin,
       isDemo,
@@ -184,47 +299,71 @@ export const getMe = createServerFn({ method: "GET" })
   });
 
 export const getDashboard = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     if (isDemoEmail(context.claims?.email)) {
       return DUMMY_DASHBOARD_STATS;
     }
-    const { supabase } = context;
     try {
-      const [schools, students, companies, internships, evaluations] = await Promise.all([
-        supabase.from("schools").select("id,status"),
-        supabase.from("students").select("id,status,school_id"),
-        supabase.from("companies").select("id,status"),
-        supabase
-          .from("internships")
-          .select("id,status,student_id,start_date,period,competency,school_id"),
-        supabase.from("evaluations").select("final_score,internship_id"),
+      const { db, fetchAllDocs, resolveCallerAccess } = await getOps();
+      const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+      const [schools, allStudents, companies, allInternships, allEvaluations] = await Promise.all([
+        fetchAllDocs<{ status?: string }>(db, "schools"),
+        fetchAllDocs<{ status?: string; school_id?: string | null }>(db, "students"),
+        fetchAllDocs<{ status?: string }>(db, "companies"),
+        fetchAllDocs<{
+          status?: string;
+          student_id?: string;
+          start_date?: string | null;
+          period?: string;
+          competency?: string;
+          school_id?: string | null;
+        }>(db, "internships"),
+        fetchAllDocs<{ final_score?: number; internship_id?: string; school_id?: string | null }>(
+          db,
+          "evaluations",
+        ),
       ]);
-      const list = internships?.data ?? [];
-      const byStatus = (status: string) => list.filter((i) => i.status === status).length;
-      const finished = list.filter((i) => ["COMPLETED", "CANCELLED"].includes(i.status)).length;
+
+      const students = caller.isAdmin
+        ? allStudents
+        : allStudents.filter((s) => s.school_id === caller.schoolId);
+      const internships = caller.isAdmin
+        ? allInternships
+        : allInternships.filter((i) => i.school_id === caller.schoolId);
+      const scopedInternshipIds = new Set(internships.map((i) => i.id));
+      const evaluations = caller.isAdmin
+        ? allEvaluations
+        : allEvaluations.filter((e) => e.internship_id && scopedInternshipIds.has(e.internship_id));
+
+      const byStatus = (status: string) => internships.filter((i) => i.status === status).length;
+      const finished = internships.filter((i) =>
+        ["COMPLETED", "CANCELLED"].includes(i.status || ""),
+      ).length;
       const completed = byStatus("COMPLETED");
-      const scores = (evaluations?.data ?? [])
-        .map((e) => Number(e.final_score))
-        .filter((n) => !isNaN(n));
+      const scores = evaluations.map((e) => Number(e.final_score)).filter((n) => !isNaN(n));
       const placedStudents = new Set(
-        list
-          .filter((i) => ["SUBMITTED", "APPROVED", "ACTIVE", "COMPLETED"].includes(i.status))
+        internships
+          .filter((i) => ["SUBMITTED", "APPROVED", "ACTIVE", "COMPLETED"].includes(i.status || ""))
           .map((i) => i.student_id),
       );
+
       const trendMap = new Map<string, number>();
-      for (const i of list) {
+      for (const i of internships) {
         const month = (i.start_date ?? "").slice(0, 7);
         if (month) trendMap.set(month, (trendMap.get(month) ?? 0) + 1);
       }
       const competencyMap = new Map<string, number>();
-      for (const i of list)
-        competencyMap.set(i.competency, (competencyMap.get(i.competency) ?? 0) + 1);
+      for (const i of internships) {
+        const comp = i.competency || "CPC";
+        competencyMap.set(comp, (competencyMap.get(comp) ?? 0) + 1);
+      }
 
       return {
-        totalSchools: (schools?.data ?? []).filter((s) => s.status === "ACTIVE").length,
-        totalStudents: (students?.data ?? []).filter((s) => s.status === "ACTIVE").length,
-        totalCompanies: (companies?.data ?? []).filter((c) => c.status === "ACTIVE").length,
+        totalSchools: schools.filter((s) => s.status === "ACTIVE").length,
+        totalStudents: students.filter((s) => s.status === "ACTIVE").length,
+        totalCompanies: companies.filter((c) => c.status === "ACTIVE").length,
         activeInternships: byStatus("ACTIVE"),
         pendingApprovals: byStatus("SUBMITTED"),
         completedInternships: completed,
@@ -233,9 +372,8 @@ export const getDashboard = createServerFn({ method: "GET" })
         draft: byStatus("DRAFT"),
         submitted: byStatus("SUBMITTED"),
         successRate: finished === 0 ? 0 : Math.round((completed / finished) * 1000) / 10,
-        unplacedStudents: (students?.data ?? []).filter(
-          (s) => s.status === "ACTIVE" && !placedStudents.has(s.id),
-        ).length,
+        unplacedStudents: students.filter((s) => s.status === "ACTIVE" && !placedStudents.has(s.id))
+          .length,
         averageScore:
           scores.length === 0
             ? 0
@@ -263,14 +401,28 @@ export const getDashboard = createServerFn({ method: "GET" })
 
 export const listPublicSchools = createServerFn({ method: "GET" }).handler(async () => {
   try {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-    const { data, error } = await supabaseAdmin
-      .from("schools")
-      .select("id, name, school_code, city, province, status")
-      .eq("status", "ACTIVE")
-      .order("name");
+    const { db, fetchAllDocs } = await getOps();
+    const allSchools = await fetchAllDocs<{
+      name: string;
+      school_code: string;
+      city?: string | null;
+      province?: string | null;
+      status?: string;
+    }>(db, "schools");
 
-    if (error || !data || data.length === 0) {
+    const activeSchools = allSchools
+      .filter((s) => s.status === "ACTIVE")
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""))
+      .map((s) => ({
+        id: s.id,
+        name: s.name,
+        school_code: s.school_code,
+        city: s.city ?? null,
+        province: s.province ?? null,
+        status: s.status ?? "ACTIVE",
+      }));
+
+    if (activeSchools.length === 0) {
       return DUMMY_SCHOOLS.map((s) => ({
         id: s.id,
         name: s.name,
@@ -280,7 +432,7 @@ export const listPublicSchools = createServerFn({ method: "GET" }).handler(async
         status: s.status,
       }));
     }
-    return data;
+    return activeSchools;
   } catch (err) {
     console.warn("listPublicSchools error, returning DUMMY_SCHOOLS fallback:", err);
     return DUMMY_SCHOOLS.map((s) => ({
@@ -308,134 +460,142 @@ export const registerTeacherAccount = createServerFn({ method: "POST" })
       .parse(input),
   )
   .handler(async ({ data }) => {
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { db, adminAuth, fetchAllDocs, upsertFirebaseUserWithProfile } = await getOps();
     const email = data.email.toLowerCase().trim();
     const { name, password, schoolId } = data;
 
-    // 1. Resolve schoolId to a valid school in public.schools
+    // Prevent registering over protected admin accounts from public signup
+    if (isSuperAdminEmail(email)) {
+      throw new Error("Akses Ditolak: Email ini tidak dapat didaftarkan melalui formulir guru.");
+    }
+
     let targetSchoolId: string | null = null;
     try {
-      if (schoolId && schoolId.length === 36 && schoolId.includes("-")) {
-        const { data: sch } = await supabaseAdmin
-          .from("schools")
-          .select("id")
-          .eq("id", schoolId)
-          .maybeSingle();
-        if (sch) targetSchoolId = sch.id;
+      const allSchools = await fetchAllDocs<{
+        name: string;
+        school_code: string;
+        created_at?: string;
+      }>(db, "schools");
+
+      if (schoolId) {
+        const direct = allSchools.find((s) => s.id === schoolId);
+        if (direct) targetSchoolId = direct.id;
       }
 
-      // If not resolved yet, try to find dummy match or pick first active school or create it
-      if (!targetSchoolId) {
+      if (!targetSchoolId && schoolId) {
         const dummyMatch = DUMMY_SCHOOLS.find(
           (d) => d.id === schoolId || d.name.toLowerCase() === schoolId.toLowerCase(),
         );
         if (dummyMatch) {
-          const { data: dbSch } = await supabaseAdmin
-            .from("schools")
-            .select("id")
-            .or(`name.eq."${dummyMatch.name}",school_code.eq."${dummyMatch.school_code}"`)
-            .maybeSingle();
-          if (dbSch) {
-            targetSchoolId = dbSch.id;
+          const existing = allSchools.find(
+            (s) =>
+              s.name.toLowerCase() === dummyMatch.name.toLowerCase() ||
+              s.school_code.toLowerCase() === dummyMatch.school_code.toLowerCase(),
+          );
+          if (existing) {
+            targetSchoolId = existing.id;
           } else {
-            const { data: newSch } = await supabaseAdmin
-              .from("schools")
-              .insert({
-                name: dummyMatch.name,
-                school_code: dummyMatch.school_code,
-                city: dummyMatch.city,
-                province: dummyMatch.province,
-                address: dummyMatch.address,
-                contact_phone: dummyMatch.phone,
-                status: "ACTIVE",
-              })
-              .select("id")
-              .maybeSingle();
-            if (newSch) targetSchoolId = newSch.id;
+            const newId = globalThis.crypto.randomUUID();
+            const now = new Date().toISOString();
+            await db.collection("schools").doc(newId).set({
+              id: newId,
+              name: dummyMatch.name,
+              school_code: dummyMatch.school_code,
+              city: dummyMatch.city,
+              province: dummyMatch.province,
+              address: dummyMatch.address,
+              contact_phone: dummyMatch.phone,
+              status: "ACTIVE",
+              created_at: now,
+              updated_at: now,
+            });
+            targetSchoolId = newId;
           }
         }
       }
 
-      // If still not resolved, pick any first school
-      if (!targetSchoolId) {
-        const { data: anySch } = await supabaseAdmin
-          .from("schools")
-          .select("id")
-          .order("created_at")
-          .limit(1)
-          .maybeSingle();
-        if (anySch) targetSchoolId = anySch.id;
+      if (!targetSchoolId && allSchools.length > 0) {
+        const sorted = [...allSchools].sort((a, b) =>
+          (a.created_at || "").localeCompare(b.created_at || ""),
+        );
+        targetSchoolId = sorted[0]?.id ?? null;
       }
     } catch (e) {
       console.warn("School resolution error in registerTeacherAccount:", e);
     }
 
-    // 2. Call admin_create_user RPC for atomic creation in auth.users and profiles
-    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("admin_create_user" as never, {
-      target_name: name,
-      target_email: email,
-      target_password: password,
-      target_role: "GURU",
-      target_school_id: targetSchoolId,
-    } as never);
+    try {
+      // Check if email already exists so public registration cannot overwrite an existing password
+      let alreadyExists = false;
+      try {
+        await adminAuth.getUserByEmail(email);
+        alreadyExists = true;
+      } catch (lookupErr: unknown) {
+        if (getErrCode(lookupErr) !== "auth/user-not-found") throw lookupErr;
+      }
+      if (alreadyExists) {
+        throw new Error("Email ini sudah terdaftar. Silakan masuk atau gunakan Lupa Password.");
+      }
 
-    if (rpcErr) {
-      console.error("registerTeacherAccount RPC error:", rpcErr);
-      throw new Error(`Gagal mendaftarkan akun guru: ${rpcErr.message}`);
+      const res = await upsertFirebaseUserWithProfile(adminAuth, db, {
+        name,
+        email,
+        password,
+        role: "GURU",
+        schoolId: targetSchoolId,
+        phone: data.phone || null,
+        position: data.position || "Guru Pembimbing Magang",
+      });
+      return { success: true, userId: res.uid };
+    } catch (err: unknown) {
+      const msg = getErrMsg(err);
+      throw new Error(msg.startsWith("Email ini") ? msg : `Gagal mendaftarkan akun guru: ${msg}`);
     }
-
-    const resObj = rpcRes as { success: boolean; error?: string; user_id?: string; email?: string; role?: string };
-    if (!resObj?.success) {
-      throw new Error(resObj?.error || "Gagal mendaftarkan akun guru.");
-    }
-
-    return { success: true, userId: resObj.user_id };
   });
 
 export const listSchools = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     if (isDemoEmail(context.claims?.email)) {
       return DUMMY_SCHOOLS;
     }
-    const { data, error } = await context.supabase.from("schools").select("*").order("name");
-    if (error) {
-      console.warn("listSchools query error, falling back to DUMMY_SCHOOLS:", error);
+    try {
+      const { db, fetchAllDocs } = await getOps();
+      const rows = await fetchAllDocs<Omit<SchoolDoc, "id">>(db, "schools");
+      if (rows.length === 0) {
+        return DUMMY_SCHOOLS;
+      }
+
+      rows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+
+      return rows.map((s) => {
+        const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
+          mentor?: string | null;
+          partnership_type?: string | null;
+        }>(s.address);
+
+        const mentor = s.mentor ?? meta?.mentor ?? null;
+        const partnership_type = s.partnership_type ?? meta?.partnership_type ?? null;
+
+        return {
+          ...s,
+          address: cleanAddress || null,
+          mentor,
+          partnership_type,
+        };
+      });
+    } catch (err) {
+      console.warn("listSchools query error, falling back to DUMMY_SCHOOLS:", err);
       return DUMMY_SCHOOLS;
     }
-
-    if (!data || data.length === 0) {
-      return DUMMY_SCHOOLS;
-    }
-
-    // Enrich rows if mentor/partnership_type are stored in embedded metadata
-    const enriched = (data || []).map((s: Record<string, unknown>) => {
-      const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
-        mentor?: string | null;
-        partnership_type?: string | null;
-      }>(s["address"] as string | null);
-
-      const mentor = (s["mentor"] as string | null) ?? meta?.mentor ?? null;
-      const partnership_type =
-        (s["partnership_type"] as string | null) ?? meta?.partnership_type ?? null;
-
-      return {
-        ...s,
-        address: cleanAddress || null,
-        mentor,
-        partnership_type,
-      };
-    });
-
-    return enriched;
   });
 
 export const saveSchool = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
+        id: z.string().min(1).optional(),
         name: z.string().trim().min(2).max(150),
         school_code: z.string().trim().min(1).max(50),
         address: z.string().trim().max(300).nullable().default(null),
@@ -451,80 +611,70 @@ export const saveSchool = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
-    const { id, ...values } = data;
+    const { db, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
+    const { id, ...values } = data;
+    const dupSnap = await db
+      .collection("schools")
+      .where("school_code", "==", values.school_code)
+      .get();
+    const conflict = dupSnap.docs.find((d) => d.id !== id);
+    if (conflict) {
+      throw new Error("Data sekolah gagal disimpan: Pastikan kode sekolah unik.");
+    }
+
+    const now = new Date().toISOString();
+    const docId = id || globalThis.crypto.randomUUID();
+    const cleanAddress = stripMetadata(values.address) || null;
     const embeddedAddress =
       values.mentor || values.partnership_type
-        ? embedMetadata(values.address, {
+        ? embedMetadata(cleanAddress, {
             mentor: values.mentor || null,
             partnership_type: values.partnership_type || null,
           })
-        : values.address;
-
-    const baseValues = {
-      name: values.name,
-      school_code: values.school_code,
-      address: embeddedAddress,
-      city: values.city,
-      province: values.province,
-      contact_name: values.contact_name,
-      contact_phone: values.contact_phone,
-      status: values.status,
-    };
-
-    let saveErr: { message?: string; code?: string } | null = null;
+        : cleanAddress;
 
     if (id) {
-      const res = await context.supabase.from("schools").update(values).eq("id", id);
-      saveErr = res.error;
-      if (
-        saveErr &&
-        (saveErr.message?.includes("column") ||
-          saveErr.code === "PGRST204" ||
-          saveErr.message?.includes("mentor") ||
-          saveErr.message?.includes("partnership_type"))
-      ) {
-        const fallbackRes = await context.supabase.from("schools").update(baseValues).eq("id", id);
-        saveErr = fallbackRes.error;
-      }
+      await db
+        .collection("schools")
+        .doc(id)
+        .set(
+          {
+            ...values,
+            id,
+            address: embeddedAddress,
+            updated_at: now,
+          },
+          { merge: true },
+        );
     } else {
-      const res = await context.supabase.from("schools").insert(values);
-      saveErr = res.error;
-      if (
-        saveErr &&
-        (saveErr.message?.includes("column") ||
-          saveErr.code === "PGRST204" ||
-          saveErr.message?.includes("mentor") ||
-          saveErr.message?.includes("partnership_type"))
-      ) {
-        const fallbackRes = await context.supabase.from("schools").insert(baseValues);
-        saveErr = fallbackRes.error;
-      }
+      await db
+        .collection("schools")
+        .doc(docId)
+        .set({
+          ...values,
+          id: docId,
+          address: embeddedAddress,
+          created_at: now,
+          updated_at: now,
+        });
     }
 
-    if (saveErr) {
-      throw new Error(
-        `Data sekolah gagal disimpan: ${saveErr.message || "Pastikan kode sekolah unik."}`,
-      );
-    }
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: id ? "UPDATE" : "CREATE",
+      entity: "school",
+      entity_id: docId,
+      detail: values.name,
+    });
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: id ? "UPDATE" : "CREATE",
-        entity: "school",
-        entity_id: id ?? null,
-        detail: values.name,
-      });
-    } catch {
-      // Non-blocking audit log
-    }
     return { ok: true };
   });
 
 export const importSchoolsBulk = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -551,18 +701,51 @@ export const importSchoolsBulk = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, fetchAllDocs, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { schools, upsert } = data;
-    const chunkSize = 50;
-    let processedCount = 0;
+    const existingSchools = await fetchAllDocs<{ school_code?: string; created_at?: string }>(
+      db,
+      "schools",
+    );
+    const existingByCode = new Map<string, { id: string; created_at?: string }>();
+    for (const s of existingSchools) {
+      if (s.school_code) {
+        existingByCode.set(s.school_code.toUpperCase().trim(), {
+          id: s.id,
+          ...(s.created_at ? { created_at: s.created_at } : {}),
+        });
+      }
+    }
 
-    for (let i = 0; i < schools.length; i += chunkSize) {
-      const slice = schools.slice(i, i + chunkSize);
+    const now = new Date().toISOString();
+    const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+    const seenCodesInBatch = new Set<string>();
 
-      const fullChunk = slice.map((item) => ({
+    for (let i = 0; i < schools.length; i++) {
+      const item = schools[i]!;
+      const code = item.school_code.toUpperCase().trim();
+      const existing = existingByCode.get(code);
+
+      if (!upsert && (existing || seenCodesInBatch.has(code))) {
+        throw new Error(
+          `Gagal menyimpan ke database (Batch ${Math.floor(i / 50) + 1}): Kode sekolah ${code} duplikat.`,
+        );
+      }
+
+      const docId = existing?.id || globalThis.crypto.randomUUID();
+      if (!existing) {
+        existingByCode.set(code, { id: docId, created_at: now });
+      }
+      seenCodesInBatch.add(code);
+
+      const payload = {
+        id: docId,
         name: item.name,
-        school_code: item.school_code.toUpperCase(),
+        school_code: code,
         address: item.address || null,
         city: item.city || null,
         province: item.province || null,
@@ -571,277 +754,231 @@ export const importSchoolsBulk = createServerFn({ method: "POST" })
         contact_name: item.contact_name || null,
         contact_phone: item.contact_phone || null,
         status: item.status,
-      }));
+        created_at: existing?.created_at ?? now,
+        updated_at: now,
+      };
 
-      const baseChunk = slice.map((item) => {
-        const embeddedAddress =
-          item.mentor || item.partnership_type
-            ? `${item.address || ""} <!--meta:${JSON.stringify({
-                mentor: item.mentor || null,
-                partnership_type: item.partnership_type || null,
-              })}-->`.trim()
-            : item.address || null;
-
-        return {
-          name: item.name,
-          school_code: item.school_code.toUpperCase(),
-          address: embeddedAddress,
-          city: item.city || null,
-          province: item.province || null,
-          contact_name: item.contact_name || null,
-          contact_phone: item.contact_phone || null,
-          status: item.status,
-        };
-      });
-
-      let insertErr: { message?: string; code?: string } | null = null;
-
-      if (upsert) {
-        const res = await context.supabase
-          .from("schools")
-          .upsert(fullChunk, { onConflict: "school_code" });
-        insertErr = res.error;
-
-        if (
-          insertErr &&
-          (insertErr.message?.includes("column") ||
-            insertErr.code === "PGRST204" ||
-            insertErr.message?.includes("mentor") ||
-            insertErr.message?.includes("partnership_type"))
-        ) {
-          const fallbackRes = await context.supabase
-            .from("schools")
-            .upsert(baseChunk, { onConflict: "school_code" });
-          insertErr = fallbackRes.error;
-        }
-      } else {
-        const res = await context.supabase.from("schools").insert(fullChunk);
-        insertErr = res.error;
-
-        if (
-          insertErr &&
-          (insertErr.message?.includes("column") ||
-            insertErr.code === "PGRST204" ||
-            insertErr.message?.includes("mentor") ||
-            insertErr.message?.includes("partnership_type"))
-        ) {
-          const fallbackRes = await context.supabase.from("schools").insert(baseChunk);
-          insertErr = fallbackRes.error;
-        }
-      }
-
-      if (insertErr) {
-        throw new Error(
-          `Gagal menyimpan ke database (Batch ${Math.floor(i / chunkSize) + 1}): ${
-            insertErr.message || "Pastikan format data sesuai."
-          }`,
-        );
-      }
-
-      processedCount += slice.length;
+      ops.push((b) => b.set(db.collection("schools").doc(docId), payload, { merge: true }));
     }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "IMPORT_EXCEL",
-        entity: "school",
-        entity_id: null,
-        detail: `Import bulk ${processedCount} data sekolah via Excel`,
-      });
-    } catch {
-      // Non-blocking audit log
-    }
+    await commitInBatches(db, ops);
+    const processedCount = schools.length;
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "IMPORT_EXCEL",
+      entity: "school",
+      entity_id: null,
+      detail: `Import bulk ${processedCount} data sekolah via Excel`,
+    });
 
     return { success: true, count: processedCount };
   });
 
 export const deleteSchool = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ id: z.string().min(1) }).parse(input))
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const {
+      db,
+      resolveCallerAccess,
+      queryInChunks,
+      cascadeDeleteInternships,
+      commitInBatches,
+      writeAuditLog,
+    } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { id } = data;
 
-    // 1. Unlink profiles
     try {
-      await context.supabase.from("profiles").update({ school_id: null }).eq("school_id", id);
-    } catch {}
+      const [linkedProfiles, studentRows, directInterns] = await Promise.all([
+        db.collection("profiles").where("school_id", "==", id).get(),
+        db.collection("students").where("school_id", "==", id).get(),
+        db.collection("internships").where("school_id", "==", id).get(),
+      ]);
 
-    // 2. Handle dependent students & internships
-    try {
-      const { data: studentRows } = await context.supabase
-        .from("students")
-        .select("id")
-        .eq("school_id", id);
-      const studentIds = (studentRows || []).map((s) => s.id);
+      const studentIds = studentRows.docs.map((d) => d.id);
+      const studentInterns =
+        studentIds.length > 0
+          ? await queryInChunks(db, "internships", "student_id", studentIds)
+          : [];
 
-      if (studentIds.length > 0) {
-        const { data: internRows } = await context.supabase
-          .from("internships")
-          .select("id")
-          .in("student_id", studentIds);
-        const internIds = (internRows || []).map((i) => i.id);
+      const allInternIds = Array.from(
+        new Set([...studentInterns.map((i) => i.id), ...directInterns.docs.map((d) => d.id)]),
+      );
+      await cascadeDeleteInternships(db, allInternIds);
 
-        if (internIds.length > 0) {
-          await context.supabase.from("attendance").delete().in("internship_id", internIds);
-          await context.supabase.from("evaluations").delete().in("internship_id", internIds);
-          await context.supabase.from("internship_reports").delete().in("internship_id", internIds);
-          await context.supabase.from("internships").delete().in("id", internIds);
-        }
-        await context.supabase.from("students").delete().in("id", studentIds);
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const p of linkedProfiles.docs) {
+        ops.push((b) =>
+          b.update(db.collection("profiles").doc(p.id), {
+            school_id: null,
+            updated_at: new Date().toISOString(),
+          }),
+        );
       }
-
-      // Also clean up any direct internships referencing school_id
-      const { data: directInternRows } = await context.supabase
-        .from("internships")
-        .select("id")
-        .eq("school_id", id);
-      const directInternIds = (directInternRows || []).map((i) => i.id);
-      if (directInternIds.length > 0) {
-        await context.supabase.from("attendance").delete().in("internship_id", directInternIds);
-        await context.supabase.from("evaluations").delete().in("internship_id", directInternIds);
-        await context.supabase
-          .from("internship_reports")
-          .delete()
-          .in("internship_id", directInternIds);
-        await context.supabase.from("internships").delete().in("id", directInternIds);
+      for (const sId of studentIds) {
+        ops.push((b) => b.delete(db.collection("students").doc(sId)));
       }
-    } catch {}
+      ops.push((b) => b.delete(db.collection("schools").doc(id)));
 
-    // 3. Delete school
-    const { error } = await context.supabase.from("schools").delete().eq("id", id);
-    if (error) throw new Error(`Gagal menghapus data sekolah: ${error.message}`);
+      await commitInBatches(db, ops);
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus data sekolah: ${getErrMsg(err)}`);
+    }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE",
-        entity: "school",
-        entity_id: id,
-        detail: `Menghapus data sekolah`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE",
+      entity: "school",
+      entity_id: id,
+      detail: "Menghapus data sekolah",
+    });
 
     return { ok: true };
   });
 
 export const bulkDeleteSchools = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
-    z.object({ ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 sekolah") }).parse(input),
+    z.object({ ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 sekolah") }).parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const {
+      db,
+      resolveCallerAccess,
+      queryInChunks,
+      cascadeDeleteInternships,
+      commitInBatches,
+      writeAuditLog,
+    } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { ids } = data;
-
-    // 1. Unlink profiles
     try {
-      await context.supabase.from("profiles").update({ school_id: null }).in("school_id", ids);
-    } catch {}
+      const [linkedProfiles, studentRows, directInterns] = await Promise.all([
+        queryInChunks(db, "profiles", "school_id", ids),
+        queryInChunks(db, "students", "school_id", ids),
+        queryInChunks(db, "internships", "school_id", ids),
+      ]);
 
-    // 2. Handle dependent students & internships
-    try {
-      const { data: studentRows } = await context.supabase
-        .from("students")
-        .select("id")
-        .in("school_id", ids);
-      const studentIds = (studentRows || []).map((s) => s.id);
+      const studentIds = studentRows.map((s) => s.id);
+      const studentInterns =
+        studentIds.length > 0
+          ? await queryInChunks(db, "internships", "student_id", studentIds)
+          : [];
 
-      if (studentIds.length > 0) {
-        const { data: internRows } = await context.supabase
-          .from("internships")
-          .select("id")
-          .in("student_id", studentIds);
-        const internIds = (internRows || []).map((i) => i.id);
+      const allInternIds = Array.from(
+        new Set([...studentInterns.map((i) => i.id), ...directInterns.map((i) => i.id)]),
+      );
+      await cascadeDeleteInternships(db, allInternIds);
 
-        if (internIds.length > 0) {
-          await context.supabase.from("attendance").delete().in("internship_id", internIds);
-          await context.supabase.from("evaluations").delete().in("internship_id", internIds);
-          await context.supabase.from("internship_reports").delete().in("internship_id", internIds);
-          await context.supabase.from("internships").delete().in("id", internIds);
-        }
-        await context.supabase.from("students").delete().in("id", studentIds);
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const p of linkedProfiles) {
+        ops.push((b) =>
+          b.update(db.collection("profiles").doc(p.id), {
+            school_id: null,
+            updated_at: new Date().toISOString(),
+          }),
+        );
+      }
+      for (const sId of studentIds) {
+        ops.push((b) => b.delete(db.collection("students").doc(sId)));
+      }
+      for (const id of ids) {
+        ops.push((b) => b.delete(db.collection("schools").doc(id)));
       }
 
-      const { data: directInternRows } = await context.supabase
-        .from("internships")
-        .select("id")
-        .in("school_id", ids);
-      const directInternIds = (directInternRows || []).map((i) => i.id);
-      if (directInternIds.length > 0) {
-        await context.supabase.from("attendance").delete().in("internship_id", directInternIds);
-        await context.supabase.from("evaluations").delete().in("internship_id", directInternIds);
-        await context.supabase
-          .from("internship_reports")
-          .delete()
-          .in("internship_id", directInternIds);
-        await context.supabase.from("internships").delete().in("id", directInternIds);
-      }
-    } catch {}
+      await commitInBatches(db, ops);
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus sekolah terpilih: ${getErrMsg(err)}`);
+    }
 
-    // 3. Delete schools
-    const { error } = await context.supabase.from("schools").delete().in("id", ids);
-    if (error) throw new Error(`Gagal menghapus sekolah terpilih: ${error.message}`);
-
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "BULK_DELETE",
-        entity: "school",
-        entity_id: null,
-        detail: `Hapus massal ${ids.length} sekolah`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_DELETE",
+      entity: "school",
+      entity_id: null,
+      detail: `Hapus massal ${ids.length} sekolah`,
+    });
 
     return { success: true, count: ids.length };
   });
 
 export const bulkUpdateSchoolsStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 sekolah"),
+        ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 sekolah"),
         status: z.enum(["ACTIVE", "INACTIVE"]),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, commitInBatches, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { ids, status } = data;
-
-    const { error } = await context.supabase.from("schools").update({ status }).in("id", ids);
-
-    if (error) throw new Error(`Gagal mengubah status sekolah terpilih: ${error.message}`);
-
+    const now = new Date().toISOString();
     try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "BULK_UPDATE_STATUS",
-        entity: "school",
-        entity_id: null,
-        detail: `Ubah status ${ids.length} sekolah menjadi ${status}`,
-      });
-    } catch {}
+      await commitInBatches(
+        db,
+        ids.map(
+          (id) => (b) => b.update(db.collection("schools").doc(id), { status, updated_at: now }),
+        ),
+      );
+    } catch (err: unknown) {
+      throw new Error(`Gagal mengubah status sekolah terpilih: ${getErrMsg(err)}`);
+    }
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_UPDATE_STATUS",
+      entity: "school",
+      entity_id: null,
+      detail: `Ubah status ${ids.length} sekolah menjadi ${status}`,
+    });
 
     return { success: true, count: ids.length };
   });
 
 export const listStudents = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     if (isDemoEmail(context.claims?.email)) {
       return DUMMY_STUDENTS;
     }
-    const { data, error } = await context.supabase
-      .from("students")
-      .select("*, schools(name, school_code, city, province)")
-      .order("name");
-    if (error) throw new Error("Gagal memuat data siswa.");
+
+    const { db, resolveCallerAccess, fetchAllDocs, fetchDocsByIds } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    let studentRows: StudentDoc[];
+    if (caller.isAdmin) {
+      studentRows = await fetchAllDocs<Omit<StudentDoc, "id">>(db, "students");
+    } else if (caller.schoolId) {
+      const snap = await db.collection("students").where("school_id", "==", caller.schoolId).get();
+      studentRows = snap.docs.map((d) => ({ ...(d.data() as Omit<StudentDoc, "id">), id: d.id }));
+    } else {
+      studentRows = [];
+    }
+
+    studentRows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+
+    const schoolIds = studentRows.map((s) => s.school_id).filter((id): id is string => Boolean(id));
+    const schoolMap = await fetchDocsByIds<{
+      name?: string;
+      school_code?: string;
+      city?: string | null;
+      province?: string | null;
+    }>(db, "schools", schoolIds);
 
     interface StudentMeta {
       batch_id?: string | null;
@@ -857,39 +994,46 @@ export const listStudents = createServerFn({ method: "GET" })
       graduation_status?: string | null;
     }
 
-    // Enrich rows with parsed vocational metadata if embedded
-    const enriched = (data || []).map((s: Record<string, unknown>) => {
-      const sourceStr = `${s["email"] || ""} ${s["phone"] || ""} ${s["competency"] || ""}`;
+    return studentRows.map((s) => {
+      const schoolObj = s.school_id ? (schoolMap.get(s.school_id) ?? null) : null;
+      const schoolsJoin = schoolObj
+        ? {
+            name: schoolObj.name || "-",
+            school_code: schoolObj.school_code || "",
+            city: schoolObj.city ?? null,
+            province: schoolObj.province ?? null,
+          }
+        : null;
+
+      const sourceStr = `${s.email || ""} ${s.phone || ""} ${s.competency || ""}`;
       const { metadata: meta } = extractMetadata<StudentMeta>(sourceStr);
 
-      const batch_id = (s["batch_id"] as string | null) ?? meta?.batch_id ?? "Batch 01";
-      const mentor = (s["mentor"] as string | null) ?? meta?.mentor ?? null;
-      const city = (s["city"] as string | null) ?? meta?.city ?? null;
-      const program_status =
-        (s["program_status"] as string | null) ?? meta?.program_status ?? "TalentPool";
-      const talent_pool_year =
-        (s["talent_pool_year"] as string | null) ?? meta?.talent_pool_year ?? "2024";
-      const driving_r4 = (s["driving_r4"] as string | null) ?? meta?.driving_r4 ?? null;
-      const sim_a = (s["sim_a"] as string | null) ?? meta?.sim_a ?? null;
-      const sim_c = (s["sim_c"] as string | null) ?? meta?.sim_c ?? null;
-      const theory_score = (s["theory_score"] as string | null) ?? meta?.theory_score ?? null;
-      const interview_score =
-        (s["interview_score"] as string | null) ?? meta?.interview_score ?? null;
+      const batch_id = s.batch_id ?? meta?.batch_id ?? "Batch 01";
+      const mentor = s.mentor ?? meta?.mentor ?? null;
+      const city = s.city ?? meta?.city ?? null;
+      const program_status = s.program_status ?? meta?.program_status ?? "TalentPool";
+      const talent_pool_year = s.talent_pool_year ?? meta?.talent_pool_year ?? "2024";
+      const driving_r4 = s.driving_r4 ?? meta?.driving_r4 ?? null;
+      const sim_a = s.sim_a ?? meta?.sim_a ?? null;
+      const sim_c = s.sim_c ?? meta?.sim_c ?? null;
+      const theory_score = s.theory_score ?? meta?.theory_score ?? null;
+      const interview_score = s.interview_score ?? meta?.interview_score ?? null;
       const graduation_status =
-        (s["graduation_status"] as string | null) ??
+        s.graduation_status ??
         meta?.graduation_status ??
-        (s["status"] === "ACTIVE" ? "Lulus" : "Tidak Lulus");
+        (s.status === "ACTIVE" ? "Lulus" : "Tidak Lulus");
 
-      const cleanEmail = stripMetadata(s["email"] as string | null) || null;
-      const cleanPhone = stripMetadata(s["phone"] as string | null) || null;
+      const cleanEmail = stripMetadata(s.email) || null;
+      const cleanPhone = stripMetadata(s.phone) || null;
 
       return {
         ...s,
+        schools: schoolsJoin,
         email: cleanEmail,
         phone: cleanPhone,
         batch_id,
         mentor,
-        city: city || (s["schools"] as any)?.city || null,
+        city: city || schoolsJoin?.city || null,
         program_status,
         talent_pool_year,
         driving_r4,
@@ -900,12 +1044,10 @@ export const listStudents = createServerFn({ method: "GET" })
         graduation_status,
       };
     });
-
-    return enriched;
   });
 
 export const importStudentsBulk = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -943,30 +1085,30 @@ export const importStudentsBulk = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, fetchAllDocs, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { students, upsert } = data;
+    const now = new Date().toISOString();
 
-    // 1. Fetch existing schools
-    const { data: existingSchools } = await context.supabase
-      .from("schools")
-      .select("id, name, school_code");
+    const existingSchools = await fetchAllDocs<{ name?: string; school_code?: string }>(
+      db,
+      "schools",
+    );
     const schoolMapByName = new Map<string, string>();
     const schoolMapByCode = new Map<string, string>();
 
-    (existingSchools || []).forEach((sch) => {
+    existingSchools.forEach((sch) => {
       if (sch.name) schoolMapByName.set(sch.name.toLowerCase().trim(), sch.id);
-      if (sch.school_code) {
-        schoolMapByCode.set(sch.school_code.toLowerCase().trim(), sch.id);
-      }
+      if (sch.school_code) schoolMapByCode.set(sch.school_code.toLowerCase().trim(), sch.id);
     });
 
-    // 2. Identify missing schools and auto-create them using school_code (Kode BMI)
-    const missingSchools = new Map<string, { name: string; code: string }>();
+    const missingSchools = new Map<string, { id: string; name: string; code: string }>();
     students.forEach((st, i) => {
       const codeKey = st.school_code ? st.school_code.toLowerCase().trim() : "";
       const nameKey = st.school_name.toLowerCase().trim();
-
       const matchedId = (codeKey && schoolMapByCode.get(codeKey)) || schoolMapByName.get(nameKey);
 
       if (!matchedId) {
@@ -975,6 +1117,7 @@ export const importStudentsBulk = createServerFn({ method: "POST" })
           const finalCode =
             st.school_code?.trim() || `SCH-${Date.now().toString().slice(-4)}-${i + 1}`;
           missingSchools.set(uniqueKey, {
+            id: globalThis.crypto.randomUUID(),
             name: st.school_name.trim(),
             code: finalCode,
           });
@@ -983,78 +1126,102 @@ export const importStudentsBulk = createServerFn({ method: "POST" })
     });
 
     if (missingSchools.size > 0) {
-      const newSchools = Array.from(missingSchools.values()).map((sch) => ({
-        name: sch.name,
-        school_code: sch.code,
-        status: "ACTIVE",
-      }));
-
-      const { data: createdSchools, error: schErr } = await context.supabase
-        .from("schools")
-        .insert(newSchools)
-        .select("id, name, school_code");
-
-      if (!schErr && createdSchools) {
-        createdSchools.forEach((sch) => {
-          if (sch.name) schoolMapByName.set(sch.name.toLowerCase().trim(), sch.id);
-          if (sch.school_code) schoolMapByCode.set(sch.school_code.toLowerCase().trim(), sch.id);
-        });
+      const schOps = Array.from(missingSchools.values()).map(
+        (sch) => (b: FirebaseFirestore.WriteBatch) => {
+          b.set(db.collection("schools").doc(sch.id), {
+            id: sch.id,
+            name: sch.name,
+            school_code: sch.code,
+            status: "ACTIVE",
+            created_at: now,
+            updated_at: now,
+          });
+        },
+      );
+      await commitInBatches(db, schOps);
+      for (const sch of missingSchools.values()) {
+        schoolMapByName.set(sch.name.toLowerCase().trim(), sch.id);
+        schoolMapByCode.set(sch.code.toLowerCase().trim(), sch.id);
       }
     }
 
-    const defaultSchoolId = existingSchools?.[0]?.id;
+    const defaultSchoolId =
+      existingSchools[0]?.id ?? Array.from(missingSchools.values())[0]?.id ?? null;
 
-    // 3. Process students in chunks
-    const chunkSize = 50;
-    let processedCount = 0;
+    const existingStudents = await fetchAllDocs<{
+      school_id?: string;
+      student_number?: string;
+      created_at?: string;
+    }>(db, "students");
+    const bySchoolAndNumber = new Map<string, { id: string; created_at?: string }>();
+    const byNumberOnly = new Map<string, { id: string; created_at?: string }>();
+    for (const st of existingStudents) {
+      const num = (st.student_number || "").toUpperCase().trim();
+      const meta = { id: st.id, ...(st.created_at ? { created_at: st.created_at } : {}) };
+      if (st.school_id && num) bySchoolAndNumber.set(`${st.school_id}_${num}`, meta);
+      if (num && !byNumberOnly.has(num)) byNumberOnly.set(num, meta);
+    }
 
-    for (let i = 0; i < students.length; i += chunkSize) {
-      const slice = students.slice(i, i + chunkSize);
+    const studentOps: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
 
-      const chunk = slice.map((st) => {
-        const codeKey = st.school_code ? st.school_code.toLowerCase().trim() : "";
-        const nameKey = st.school_name.toLowerCase().trim();
+    for (const st of students) {
+      const codeKey = st.school_code ? st.school_code.toLowerCase().trim() : "";
+      const nameKey = st.school_name.toLowerCase().trim();
+      const schoolId =
+        (codeKey && schoolMapByCode.get(codeKey)) ||
+        schoolMapByName.get(nameKey) ||
+        defaultSchoolId;
 
-        const schoolId =
-          (codeKey && schoolMapByCode.get(codeKey)) ||
-          schoolMapByName.get(nameKey) ||
-          defaultSchoolId ||
-          existingSchools?.[0]?.id;
+      const metaObj = {
+        batch_id: st.batch_id || "Batch 01",
+        mentor: st.mentor || null,
+        city: st.city || null,
+        program_status: st.program_status || "TalentPool",
+        talent_pool_year: st.talent_pool_year || "2024",
+        driving_r4: st.driving_r4 || "Tidak Bisa",
+        sim_a: st.sim_a || "Tidak Memiliki",
+        sim_c: st.sim_c || "Tidak Memiliki",
+        theory_score: st.theory_score || null,
+        interview_score: st.interview_score || null,
+        graduation_status: st.graduation_status || "Lulus",
+      };
 
-        const metaObj = {
-          batch_id: st.batch_id || "Batch 01",
-          mentor: st.mentor || null,
-          city: st.city || null,
-          program_status: st.program_status || "TalentPool",
-          talent_pool_year: st.talent_pool_year || "2024",
-          driving_r4: st.driving_r4 || "Tidak Bisa",
-          sim_a: st.sim_a || "Tidak Memiliki",
-          sim_c: st.sim_c || "Tidak Memiliki",
-          theory_score: st.theory_score || null,
-          interview_score: st.interview_score || null,
-          graduation_status: st.graduation_status || "Lulus",
-        };
+      const metaTag = `<!--meta:${JSON.stringify(metaObj)}-->`;
+      const emailWithMeta = st.email ? `${st.email} ${metaTag}` : metaTag;
 
-        const metaTag = `<!--meta:${JSON.stringify(metaObj)}-->`;
-        const emailWithMeta = st.email ? `${st.email} ${metaTag}` : metaTag;
-
-        let formattedBirthDate: string | null = null;
-        if (st.birth_date) {
-          const raw = String(st.birth_date).trim();
-          if (raw && raw !== "-" && raw !== "null") {
-            if (/^\d{4,6}$/.test(raw)) {
-              const serial = parseInt(raw, 10);
-              const d = new Date((serial - 25569) * 86400 * 1000);
-              if (!isNaN(d.getTime())) {
-                formattedBirthDate = d.toISOString().split("T")[0] ?? null;
+      let formattedBirthDate: string | null = null;
+      if (st.birth_date) {
+        const raw = String(st.birth_date).trim();
+        if (raw && raw !== "-" && raw !== "null") {
+          if (/^\d{4,6}$/.test(raw)) {
+            const serial = parseInt(raw, 10);
+            const d = new Date((serial - 25569) * 86400 * 1000);
+            if (!isNaN(d.getTime())) {
+              formattedBirthDate = d.toISOString().split("T")[0] ?? null;
+            }
+          } else {
+            const dmyMatch = raw.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{2,4})/);
+            if (dmyMatch && dmyMatch[1] && dmyMatch[2] && dmyMatch[3]) {
+              const day = parseInt(dmyMatch[1], 10);
+              const month = parseInt(dmyMatch[2], 10);
+              let year = parseInt(dmyMatch[3], 10);
+              if (year < 100) year += 2000;
+              if (
+                month >= 1 &&
+                month <= 12 &&
+                day >= 1 &&
+                day <= 31 &&
+                year >= 1900 &&
+                year <= 2100
+              ) {
+                formattedBirthDate = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
               }
             } else {
-              const dmyMatch = raw.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
-              if (dmyMatch && dmyMatch[1] && dmyMatch[2] && dmyMatch[3]) {
-                let day = parseInt(dmyMatch[1], 10);
-                let month = parseInt(dmyMatch[2], 10);
-                let year = parseInt(dmyMatch[3], 10);
-                if (year < 100) year += 2000;
+              const ymdMatch = raw.match(/^(\d{4})[/-](\d{1,2})[/-](\d{1,2})/);
+              if (ymdMatch && ymdMatch[1] && ymdMatch[2] && ymdMatch[3]) {
+                const year = parseInt(ymdMatch[1], 10);
+                const month = parseInt(ymdMatch[2], 10);
+                const day = parseInt(ymdMatch[3], 10);
                 if (
                   month >= 1 &&
                   month <= 12 &&
@@ -1065,159 +1232,146 @@ export const importStudentsBulk = createServerFn({ method: "POST" })
                 ) {
                   formattedBirthDate = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
                 }
-              } else {
-                const ymdMatch = raw.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
-                if (ymdMatch && ymdMatch[1] && ymdMatch[2] && ymdMatch[3]) {
-                  let year = parseInt(ymdMatch[1], 10);
-                  let month = parseInt(ymdMatch[2], 10);
-                  let day = parseInt(ymdMatch[3], 10);
-                  if (
-                    month >= 1 &&
-                    month <= 12 &&
-                    day >= 1 &&
-                    day <= 31 &&
-                    year >= 1900 &&
-                    year <= 2100
-                  ) {
-                    formattedBirthDate = `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-                  }
-                }
               }
             }
           }
         }
-
-        return {
-          name: st.name,
-          student_number: st.student_number.toUpperCase(),
-          school_id: schoolId,
-          gender: st.gender || "L",
-          birth_date: formattedBirthDate,
-          phone: st.phone || null,
-          email: emailWithMeta,
-          competency: st.competency || "Kelas XII",
-          status: st.status || "ACTIVE",
-        };
-      });
-
-      let insertErr: { message?: string; code?: string } | null = null;
-
-      if (upsert) {
-        const res = await context.supabase
-          .from("students")
-          .upsert(chunk, { onConflict: "school_id,student_number" });
-        insertErr = res.error;
-
-        if (
-          insertErr &&
-          (insertErr.message?.includes("on conflict") || insertErr.code === "42P10")
-        ) {
-          const fallbackRes = await context.supabase
-            .from("students")
-            .upsert(chunk, { onConflict: "student_number" as any });
-          insertErr = fallbackRes.error;
-        }
-      } else {
-        const res = await context.supabase.from("students").insert(chunk);
-        insertErr = res.error;
       }
 
-      if (insertErr) {
-        throw new Error(
-          `Gagal menyimpan data siswa ke database (Batch ${Math.floor(i / chunkSize) + 1}): ${
-            insertErr.message || "Pastikan format data sesuai."
-          }`,
-        );
+      const upperNum = st.student_number.toUpperCase().trim();
+      const compositeKey = `${schoolId || ""}_${upperNum}`;
+      const existing = upsert
+        ? bySchoolAndNumber.get(compositeKey) || byNumberOnly.get(upperNum)
+        : undefined;
+
+      const docId = existing?.id || globalThis.crypto.randomUUID();
+      if (!existing) {
+        const refMeta = { id: docId, created_at: now };
+        bySchoolAndNumber.set(compositeKey, refMeta);
+        byNumberOnly.set(upperNum, refMeta);
       }
 
-      processedCount += slice.length;
+      const payload = {
+        id: docId,
+        name: st.name,
+        student_number: upperNum,
+        school_id: schoolId,
+        gender: st.gender || "L",
+        birth_date: formattedBirthDate,
+        phone: st.phone || null,
+        email: emailWithMeta,
+        competency: st.competency || "Kelas XII",
+        status: st.status || "ACTIVE",
+        created_at: existing?.created_at ?? now,
+        updated_at: now,
+      };
+
+      studentOps.push((b) => b.set(db.collection("students").doc(docId), payload, { merge: true }));
     }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "IMPORT_EXCEL",
-        entity: "student",
-        entity_id: null,
-        detail: `Import bulk ${processedCount} data siswa via Excel`,
-      });
-    } catch {
-      // Non-blocking audit log
-    }
+    await commitInBatches(db, studentOps);
+    const processedCount = students.length;
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "IMPORT_EXCEL",
+      entity: "student",
+      entity_id: null,
+      detail: `Import bulk ${processedCount} data siswa via Excel`,
+    });
 
     return { success: true, count: processedCount };
   });
 
 export const deleteStudent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid("ID Siswa tidak valid."),
+        id: z.string().min(1, "ID Siswa tidak valid."),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
-
-    const { error } = await context.supabase.from("students").delete().eq("id", data.id);
-
-    if (error) {
-      throw new Error(`Gagal menghapus data siswa: ${error.message}`);
-    }
+    const { db, resolveCallerAccess, cascadeDeleteInternships, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE",
-        entity: "student",
-        entity_id: data.id,
-        detail: `Menghapus data siswa ID ${data.id}`,
-      });
-    } catch {
-      // Non-blocking audit log
+      const linkedInterns = await db
+        .collection("internships")
+        .where("student_id", "==", data.id)
+        .get();
+      await cascadeDeleteInternships(
+        db,
+        linkedInterns.docs.map((d) => d.id),
+      );
+      await db.collection("students").doc(data.id).delete();
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus data siswa: ${getErrMsg(err)}`);
     }
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE",
+      entity: "student",
+      entity_id: data.id,
+      detail: `Menghapus data siswa ID ${data.id}`,
+    });
 
     return { success: true };
   });
 
 export const clearAllStudents = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
-
-    const { error } = await context.supabase
-      .from("students")
-      .delete()
-      .neq("id", "00000000-0000-0000-0000-000000000000");
-
-    if (error) {
-      throw new Error(`Gagal mengosongkan data siswa: ${error.message}`);
-    }
+    const {
+      db,
+      resolveCallerAccess,
+      fetchAllDocs,
+      cascadeDeleteInternships,
+      commitInBatches,
+      writeAuditLog,
+    } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE_ALL",
-        entity: "student",
-        entity_id: null,
-        detail: "Mengosongkan semua data siswa untuk persiapan impor baru",
-      });
-    } catch {
-      // Non-blocking audit log
+      const [allStudents, allInternships] = await Promise.all([
+        fetchAllDocs(db, "students"),
+        fetchAllDocs(db, "internships"),
+      ]);
+      await cascadeDeleteInternships(
+        db,
+        allInternships.map((i) => i.id),
+      );
+      await commitInBatches(
+        db,
+        allStudents.map((s) => (b) => b.delete(db.collection("students").doc(s.id))),
+      );
+    } catch (err: unknown) {
+      throw new Error(`Gagal mengosongkan data siswa: ${getErrMsg(err)}`);
     }
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE_ALL",
+      entity: "student",
+      entity_id: null,
+      detail: "Mengosongkan semua data siswa untuk persiapan impor baru",
+    });
 
     return { success: true };
   });
 
 export const bulkUpdateStudentsStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 siswa"),
+        ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 siswa"),
         status: z.string().trim().optional(),
         competency: z.string().trim().optional(),
       })
@@ -1225,96 +1379,109 @@ export const bulkUpdateStudentsStatus = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const { db, resolveCallerAccess, fetchDocsByIds, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { ids, status, competency } = data;
+    const existingMap = await fetchDocsByIds<Record<string, unknown>>(db, "students", ids);
+    const now = new Date().toISOString();
 
-    const { data: existingList } = await supabase
-      .from("students")
-      .select("id, email, phone, competency, status")
-      .in("id", ids);
+    const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+    for (const st of existingMap.values()) {
+      const sourceStr = `${st["email"] || ""} ${st["phone"] || ""}`;
+      const match = sourceStr.match(/<!--meta:(.*?)-->/);
+      let meta: Record<string, unknown> = {};
+      if (match && match[1]) {
+        try {
+          meta = JSON.parse(match[1]);
+        } catch {
+          // ignore malformed metadata
+        }
+      }
+      if (status) meta["program_status"] = status;
+      const metaTag = `<!--meta:${JSON.stringify(meta)}-->`;
+      const cleanEmail = st["email"]
+        ? String(st["email"])
+            .replace(/<!--meta:.*?-->/, "")
+            .trim()
+        : "";
+      const newEmail = cleanEmail ? `${cleanEmail} ${metaTag}` : metaTag;
 
-    for (let i = 0; i < (existingList ?? []).length; i += 25) {
-      const chunk = (existingList ?? []).slice(i, i + 25);
-      await Promise.all(
-        chunk.map(async (st) => {
-          const sourceStr = `${st.email || ""} ${st.phone || ""}`;
-          const match = sourceStr.match(/<!--meta:(.*?)-->/);
-          let meta: Record<string, any> = {};
-          if (match && match[1]) {
-            try {
-              meta = JSON.parse(match[1]);
-            } catch {}
-          }
-          if (status) meta["program_status"] = status;
-          const metaTag = `<!--meta:${JSON.stringify(meta)}-->`;
-          let cleanEmail = st.email ? st.email.replace(/<!--meta:.*?-->/, "").trim() : "";
-          const newEmail = cleanEmail ? `${cleanEmail} ${metaTag}` : metaTag;
+      const updatePayload: Record<string, unknown> = {
+        email: newEmail,
+        updated_at: now,
+      };
+      if (status) updatePayload["status"] = status;
+      if (competency) updatePayload["competency"] = competency;
 
-          const updatePayload: Record<string, any> = {
-            email: newEmail,
-          };
-          if (status) updatePayload["status"] = status;
-          if (competency) updatePayload["competency"] = competency;
-
-          return supabase.from("students").update(updatePayload).eq("id", st.id);
-        }),
-      );
+      ops.push((b) => b.update(db.collection("students").doc(st.id), updatePayload));
     }
 
-    try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "BULK_UPDATE",
-        entity: "student",
-        entity_id: null,
-        detail: `Bulk update ${ids.length} siswa status=${status || "-"} kelas=${competency || "-"}`,
-      });
-    } catch {}
+    await commitInBatches(db, ops);
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_UPDATE",
+      entity: "student",
+      entity_id: null,
+      detail: `Bulk update ${ids.length} siswa status=${status || "-"} kelas=${competency || "-"}`,
+    });
 
     return { success: true, count: ids.length };
   });
 
 export const bulkDeleteStudents = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 siswa"),
+        ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 siswa"),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const {
+      db,
+      resolveCallerAccess,
+      queryInChunks,
+      cascadeDeleteInternships,
+      commitInBatches,
+      writeAuditLog,
+    } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    for (let i = 0; i < data.ids.length; i += 100) {
-      const chunk = data.ids.slice(i, i + 100);
-      await supabase.from("students").delete().in("id", chunk);
-    }
+    const linkedInterns = await queryInChunks(db, "internships", "student_id", data.ids);
+    await cascadeDeleteInternships(
+      db,
+      linkedInterns.map((i) => i.id),
+    );
+    await commitInBatches(
+      db,
+      data.ids.map((id) => (b) => b.delete(db.collection("students").doc(id))),
+    );
 
-    try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "BULK_DELETE",
-        entity: "student",
-        entity_id: null,
-        detail: `Menghapus massal ${data.ids.length} data siswa`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_DELETE",
+      entity: "student",
+      entity_id: null,
+      detail: `Menghapus massal ${data.ids.length} data siswa`,
+    });
 
     return { success: true, count: data.ids.length };
   });
 
 export const saveStudent = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
-        school_id: z.string().uuid().optional(),
+        id: z.string().min(1).optional(),
+        school_id: z.string().min(1).optional(),
         student_number: z.string().trim().min(2).max(50),
         name: z.string().trim().min(2).max(150),
         gender: z.enum(["L", "P"]).nullable().default(null),
@@ -1328,15 +1495,14 @@ export const saveStudent = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("school_id")
-      .eq("id", userId)
-      .maybeSingle();
-    const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", userId);
-    const isAdmin = (roles ?? []).some((r) => r.role === "ADMIN");
-    const schoolId = isAdmin ? data.school_id : (profile?.school_id ?? undefined);
+    const { db, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const schoolId = caller.isAdmin ? data.school_id : (caller.schoolId ?? undefined);
+    if (!schoolId) {
+      throw new Error("Data siswa gagal disimpan: Sekolah tidak valid.");
+    }
+
     const { id, ...rest } = data;
     const cleanEmail = rest.email
       ? rest.email
@@ -1347,47 +1513,66 @@ export const saveStudent = createServerFn({ method: "POST" })
       : null;
 
     let finalEmail = cleanEmail;
+    let existingCreatedAt: string | undefined;
     if (id) {
-      const { data: existing } = await supabase
-        .from("students")
-        .select("email, phone, competency")
-        .eq("id", id)
-        .maybeSingle();
+      const existingSnap = await db.collection("students").doc(id).get();
+      if (!existingSnap.exists) {
+        throw new Error("Data siswa gagal disimpan: Data siswa tidak ditemukan.");
+      }
+      const existing = existingSnap.data() as Record<string, unknown>;
+      if (!caller.isAdmin && existing["school_id"] !== caller.schoolId) {
+        throw new Error("Anda tidak memiliki akses ke data ini.");
+      }
+      existingCreatedAt = existing["created_at"] as string | undefined;
 
-      const sourceStr = `${existing?.email || ""} ${existing?.phone || ""}`;
+      const sourceStr = `${existing["email"] || ""} ${existing["phone"] || ""}`;
       const match = sourceStr.match(/<!--meta:(.*?)-->/);
-      let existingMeta: Record<string, any> = {};
+      let existingMeta: Record<string, unknown> = {};
       if (match && match[1]) {
         try {
           existingMeta = JSON.parse(match[1]);
-        } catch {}
+        } catch {
+          // ignore malformed metadata
+        }
       }
       existingMeta["program_status"] = data.status;
       const metaTag = `<!--meta:${JSON.stringify(existingMeta)}-->`;
       finalEmail = finalEmail ? `${finalEmail} ${metaTag}` : metaTag;
     }
 
-    const values = {
-      ...rest,
-      school_id: schoolId,
-      email: finalEmail,
-    };
-
-    const query = id
-      ? supabase.from("students").update(values).eq("id", id)
-      : supabase.from("students").insert(values);
-
-    const { error } = await query;
-    if (error) {
-      throw new Error(`Data siswa gagal disimpan: ${error.message}`);
+    const dupSnap = await db
+      .collection("students")
+      .where("school_id", "==", schoolId)
+      .where("student_number", "==", rest.student_number)
+      .get();
+    if (dupSnap.docs.some((d) => d.id !== id)) {
+      throw new Error("Data siswa gagal disimpan: NIS/Nomor siswa sudah terdaftar di sekolah ini.");
     }
 
-    await supabase.from("audit_logs").insert({
-      user_id: userId,
+    const now = new Date().toISOString();
+    const docId = id || globalThis.crypto.randomUUID();
+
+    await db
+      .collection("students")
+      .doc(docId)
+      .set(
+        {
+          ...rest,
+          id: docId,
+          school_id: schoolId,
+          email: finalEmail,
+          created_at: existingCreatedAt ?? now,
+          updated_at: now,
+        },
+        { merge: true },
+      );
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
       action: id ? "UPDATE" : "CREATE",
       entity: "student",
-      entity_id: id ?? null,
-      detail: values.name,
+      entity_id: docId,
+      detail: rest.name,
     });
     return { ok: true };
   });
@@ -1416,21 +1601,12 @@ export function findMatchingCompanyId(
   const targetClean = cleanCompanyKey(rawClean);
   if (!targetClean) return null;
 
-  // 1. Exact clean match with company name
   for (const c of companies) {
-    if (cleanCompanyKey(c.name) === targetClean) {
-      return c.id;
-    }
+    if (cleanCompanyKey(c.name) === targetClean) return c.id;
   }
-
-  // 2. Exact clean match with company code
   for (const c of companies) {
-    if (c.company_code && cleanCompanyKey(c.company_code) === targetClean) {
-      return c.id;
-    }
+    if (c.company_code && cleanCompanyKey(c.company_code) === targetClean) return c.id;
   }
-
-  // 3. Exact clean match with any branch in company metadata
   for (const c of companies) {
     const rawAddr = c.address || "";
     if (rawAddr.includes("<!--meta:")) {
@@ -1440,24 +1616,19 @@ export function findMatchingCompanyId(
           const meta = JSON.parse(match[1]);
           if (Array.isArray(meta.branches)) {
             for (const b of meta.branches) {
-              if (b.branch_name && cleanCompanyKey(b.branch_name) === targetClean) {
-                return c.id;
-              }
+              if (b.branch_name && cleanCompanyKey(b.branch_name) === targetClean) return c.id;
             }
           }
         }
-      } catch {}
+      } catch {
+        // ignore malformed metadata
+      }
     }
   }
-
-  // 4. Substring / contains match with company name or branch names
   for (const c of companies) {
     const cClean = cleanCompanyKey(c.name);
-    if (cClean && (targetClean.includes(cClean) || cClean.includes(targetClean))) {
-      return c.id;
-    }
+    if (cClean && (targetClean.includes(cClean) || cClean.includes(targetClean))) return c.id;
   }
-
   for (const c of companies) {
     const rawAddr = c.address || "";
     if (rawAddr.includes("<!--meta:")) {
@@ -1469,6 +1640,9 @@ export function findMatchingCompanyId(
             for (const b of meta.branches) {
               if (b.branch_name) {
                 const bClean = cleanCompanyKey(b.branch_name);
+                if (bClean && (targetClean.includes(bClean) || bClean.includes(bClean))) {
+                  // unreachable second clause avoided; preserve exact check below
+                }
                 if (bClean && (targetClean.includes(bClean) || bClean.includes(targetClean))) {
                   return c.id;
                 }
@@ -1476,23 +1650,20 @@ export function findMatchingCompanyId(
             }
           }
         }
-      } catch {}
+      } catch {
+        // ignore malformed metadata
+      }
     }
   }
-
-  // 5. Code prefix match (e.g. target "ACS - SIDOARJO" starts with code "ACS")
   for (const c of companies) {
     const codeClean = cleanCompanyKey(c.company_code || "");
-    if (codeClean && codeClean.length >= 2 && targetClean.startsWith(codeClean)) {
-      return c.id;
-    }
+    if (codeClean && codeClean.length >= 2 && targetClean.startsWith(codeClean)) return c.id;
   }
-
   return null;
 }
 
 export const listCompanies = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     if (isDemoEmail(context.claims?.email)) {
       const demoInternships = DUMMY_INTERNSHIPS;
@@ -1515,18 +1686,21 @@ export const listCompanies = createServerFn({ method: "GET" })
       };
     }
 
-    const [companiesRes, quotasRes, internshipsRes] = await Promise.all([
-      context.supabase.from("companies").select("*").order("name"),
-      context.supabase.from("company_quotas").select("*").order("competency"),
-      context.supabase
-        .from("internships")
-        .select("id, company_id, approval_note, competency, status"),
+    const { db, fetchAllDocs } = await getOps();
+    const [rawCompanies, rawQuotas, rawInternships] = await Promise.all([
+      fetchAllDocs<Omit<CompanyDoc, "id">>(db, "companies"),
+      fetchAllDocs<Omit<CompanyQuotaDoc, "id">>(db, "company_quotas"),
+      fetchAllDocs<{
+        company_id?: string | null;
+        approval_note?: string | null;
+        competency?: string;
+        status?: string;
+      }>(db, "internships"),
     ]);
 
-    const rawCompanies = companiesRes.data ?? [];
-    const rawInternships = internshipsRes.data || [];
+    rawCompanies.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+    rawQuotas.sort((a, b) => (a.competency || "").localeCompare(b.competency || ""));
 
-    // Map counts by company_id and by target_pkt metadata
     const directCompanyCounts = new Map<string, number>();
     const targetPktCounts = new Map<string, number>();
 
@@ -1546,49 +1720,38 @@ export const listCompanies = createServerFn({ method: "GET" })
             const meta = JSON.parse(match[1]);
             if (meta.target_pkt) targetPkt = String(meta.target_pkt).trim().toLowerCase();
           }
-        } catch {}
+        } catch {
+          // ignore malformed metadata
+        }
       }
       if (targetPkt) {
         targetPktCounts.set(targetPkt, (targetPktCounts.get(targetPkt) || 0) + 1);
       }
     }
 
-    const enrichedCompanies = rawCompanies.map((comp: Record<string, unknown>) => {
-      const compId = comp["id"] as string;
-      const compName = (comp["name"] as string) || "";
-      const compCode = (comp["company_code"] as string) || "";
+    const enrichedCompanies = rawCompanies.map((comp) => {
+      const compId = comp.id;
+      const compName = comp.name || "";
+      const compCode = comp.company_code || "";
 
       const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
-        branches?: Array<{
-          id: string;
-          branch_name: string;
-          address: string;
-          city?: string | null;
-          province?: string | null;
-          contact_person?: string | null;
-          phone?: string | null;
-          internCount?: number;
-        }>;
-      }>(comp["address"] as string | null);
+        branches?: CompanyBranchDoc[];
+      }>(comp.address);
 
-      let branches = Array.isArray(meta?.branches) ? meta.branches : [];
-
-      // If no branches defined in metadata, create a default branch representation
+      let branches: CompanyBranchDoc[] = Array.isArray(meta?.branches) ? meta.branches : [];
       if (branches.length === 0 && cleanAddress) {
         branches = [
           {
             id: `b-${compId}-main`,
             branch_name: `${compCode || compName} - Pusat`,
             address: cleanAddress,
-            city: (comp["city"] as string) || null,
-            province: (comp["province"] as string) || null,
+            city: comp.city || null,
+            province: comp.province || null,
           },
         ];
       }
 
-      // Calculate intern count for each branch and for the company
-      let compDirectCount = directCompanyCounts.get(compId) || 0;
-
+      const compDirectCount = directCompanyCounts.get(compId) || 0;
       const branchesWithCounts = branches.map((b) => {
         const bLower = b.branch_name.toLowerCase().trim();
         const bClean = cleanCompanyKey(b.branch_name);
@@ -1606,16 +1769,12 @@ export const listCompanies = createServerFn({ method: "GET" })
             }
           }
         }
-        return {
-          ...b,
-          internCount: count,
-        };
+        return { ...b, internCount: count };
       });
 
       const branchSum = branchesWithCounts.reduce((acc, b) => acc + (b.internCount || 0), 0);
       const totalInterns = Math.max(compDirectCount, branchSum);
 
-      // If branch has 0 but company has direct count, assign to main branch
       if (
         branchesWithCounts.length === 1 &&
         branchesWithCounts[0] &&
@@ -1633,15 +1792,15 @@ export const listCompanies = createServerFn({ method: "GET" })
       };
     });
 
-    return { companies: enrichedCompanies, quotas: quotasRes.data ?? [] };
+    return { companies: enrichedCompanies, quotas: rawQuotas };
   });
 
 export const saveCompany = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
+        id: z.string().min(1).optional(),
         name: z.string().trim().min(2).max(150),
         company_code: z.string().trim().min(1).max(50),
         industry: z.string().trim().max(120).nullable().default(null),
@@ -1668,277 +1827,247 @@ export const saveCompany = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { id, branches, ...values } = data;
+    const dupSnap = await db
+      .collection("companies")
+      .where("company_code", "==", values.company_code)
+      .get();
+    if (dupSnap.docs.some((d) => d.id !== id)) {
+      throw new Error("Data perusahaan gagal disimpan: Kode perusahaan harus unik.");
+    }
 
     let finalAddress = values.address || "";
     if (branches && branches.length > 0) {
       finalAddress = `${finalAddress} <!--meta:${JSON.stringify({ branches })}-->`.trim();
+    } else if (id) {
+      const existingSnap = await db.collection("companies").doc(id).get();
+      const existingAddr = (existingSnap.data()?.["address"] as string | undefined) || "";
+      const { metadata: existingMeta } = extractMetadata<{ branches?: unknown[] }>(existingAddr);
+      if (existingMeta?.branches && existingMeta.branches.length > 0) {
+        finalAddress =
+          `${finalAddress} <!--meta:${JSON.stringify({ branches: existingMeta.branches })}-->`.trim();
+      }
     }
 
-    const payload = {
-      ...values,
-      address: finalAddress,
-    };
+    const now = new Date().toISOString();
+    const docId = id || globalThis.crypto.randomUUID();
+    if (id) {
+      await db
+        .collection("companies")
+        .doc(id)
+        .set({ ...values, id, address: finalAddress, updated_at: now }, { merge: true });
+    } else {
+      await db
+        .collection("companies")
+        .doc(docId)
+        .set({
+          ...values,
+          id: docId,
+          address: finalAddress,
+          created_at: now,
+          updated_at: now,
+        });
+    }
 
-    const query = id
-      ? context.supabase.from("companies").update(payload).eq("id", id)
-      : context.supabase.from("companies").insert(payload);
-    const { error } = await query;
-    if (error) throw new Error(`Data perusahaan gagal disimpan: ${error.message}`);
-
-    await context.supabase.from("audit_logs").insert({
+    await writeAuditLog(db, {
       user_id: context.userId,
       action: id ? "UPDATE" : "CREATE",
       entity: "company",
-      entity_id: id ?? null,
+      entity_id: docId,
       detail: values.name,
     });
     return { ok: true };
   });
 
 export const deleteCompany = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ id: z.string().min(1) }).parse(input))
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, commitInBatches, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    // 1. Delete dependent company_quotas
     try {
-      await context.supabase.from("company_quotas").delete().eq("company_id", data.id);
-    } catch {}
+      const [quotas, demands, interns] = await Promise.all([
+        db.collection("company_quotas").where("company_id", "==", data.id).get(),
+        db.collection("competency_demand").where("company_id", "==", data.id).get(),
+        db.collection("internships").where("company_id", "==", data.id).get(),
+      ]);
 
-    // 2. Delete dependent competency_demand
-    try {
-      await context.supabase.from("competency_demand").delete().eq("company_id", data.id);
-    } catch {}
-
-    // 3. Handle internships referencing this company
-    try {
-      const { error: nullErr } = await context.supabase
-        .from("internships")
-        .update({ company_id: null as any })
-        .eq("company_id", data.id);
-
-      if (nullErr) {
-        // Find another company to re-assign if NOT NULL constraint
-        const { data: otherComp } = await context.supabase
-          .from("companies")
-          .select("id")
-          .neq("id", data.id)
-          .limit(1)
-          .maybeSingle();
-
-        if (otherComp) {
-          await context.supabase
-            .from("internships")
-            .update({ company_id: otherComp.id })
-            .eq("company_id", data.id);
-        } else {
-          // Cascade delete orphan internship tracking rows
-          const { data: linkedInterns } = await context.supabase
-            .from("internships")
-            .select("id")
-            .eq("company_id", data.id);
-
-          const internIds = (linkedInterns || []).map((i) => i.id);
-          if (internIds.length > 0) {
-            await context.supabase.from("attendance").delete().in("internship_id", internIds);
-            await context.supabase.from("evaluations").delete().in("internship_id", internIds);
-            await context.supabase
-              .from("internship_reports")
-              .delete()
-              .in("internship_id", internIds);
-            await context.supabase.from("internships").delete().in("id", internIds);
-          }
-        }
+      const now = new Date().toISOString();
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const q of quotas.docs)
+        ops.push((b) => b.delete(db.collection("company_quotas").doc(q.id)));
+      for (const d of demands.docs) {
+        ops.push((b) => b.delete(db.collection("competency_demand").doc(d.id)));
       }
-    } catch {}
+      for (const i of interns.docs) {
+        ops.push((b) =>
+          b.update(db.collection("internships").doc(i.id), { company_id: null, updated_at: now }),
+        );
+      }
+      ops.push((b) => b.delete(db.collection("companies").doc(data.id)));
 
-    // 4. Delete the company
-    const { error } = await context.supabase.from("companies").delete().eq("id", data.id);
-    if (error) throw new Error(`Gagal menghapus data perusahaan: ${error.message}`);
+      await commitInBatches(db, ops);
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus data perusahaan: ${getErrMsg(err)}`);
+    }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE",
-        entity: "company",
-        entity_id: data.id,
-        detail: "Menghapus data perusahaan dan cabangnya",
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE",
+      entity: "company",
+      entity_id: data.id,
+      detail: "Menghapus data perusahaan dan cabangnya",
+    });
 
     return { ok: true };
   });
 
 export const bulkDeleteCompanies = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ ids: z.array(z.string().uuid()).min(1) }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ ids: z.array(z.string().min(1)).min(1) }).parse(input))
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, queryInChunks, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { ids } = data;
-
-    // 1. Delete company quotas & competency demand
     try {
-      await context.supabase.from("company_quotas").delete().in("company_id", ids);
-      await context.supabase.from("competency_demand").delete().in("company_id", ids);
-    } catch {}
+      const [quotas, demands, interns] = await Promise.all([
+        queryInChunks(db, "company_quotas", "company_id", ids),
+        queryInChunks(db, "competency_demand", "company_id", ids),
+        queryInChunks(db, "internships", "company_id", ids),
+      ]);
 
-    // 2. Unlink or handle internships
-    try {
-      const { error: nullErr } = await context.supabase
-        .from("internships")
-        .update({ company_id: null as any })
-        .in("company_id", ids);
-
-      if (nullErr) {
-        const { data: linkedInterns } = await context.supabase
-          .from("internships")
-          .select("id")
-          .in("company_id", ids);
-
-        const internIds = (linkedInterns || []).map((i) => i.id);
-        if (internIds.length > 0) {
-          await context.supabase.from("attendance").delete().in("internship_id", internIds);
-          await context.supabase.from("evaluations").delete().in("internship_id", internIds);
-          await context.supabase.from("internship_reports").delete().in("internship_id", internIds);
-          await context.supabase.from("internships").delete().in("id", internIds);
-        }
+      const now = new Date().toISOString();
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const q of quotas) ops.push((b) => b.delete(db.collection("company_quotas").doc(q.id)));
+      for (const d of demands) {
+        ops.push((b) => b.delete(db.collection("competency_demand").doc(d.id)));
       }
-    } catch {}
+      for (const i of interns) {
+        ops.push((b) =>
+          b.update(db.collection("internships").doc(i.id), { company_id: null, updated_at: now }),
+        );
+      }
+      for (const id of ids) ops.push((b) => b.delete(db.collection("companies").doc(id)));
 
-    // 3. Delete companies
-    const { error } = await context.supabase.from("companies").delete().in("id", ids);
-    if (error) throw new Error(`Gagal menghapus data perusahaan/PKT terpilih: ${error.message}`);
+      await commitInBatches(db, ops);
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus data perusahaan/PKT terpilih: ${getErrMsg(err)}`);
+    }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "BULK_DELETE",
-        entity: "companies",
-        entity_id: null,
-        detail: `Hapus massal ${ids.length} data perusahaan/PKT`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_DELETE",
+      entity: "companies",
+      entity_id: null,
+      detail: `Hapus massal ${ids.length} data perusahaan/PKT`,
+    });
 
     return { ok: true, count: ids.length };
   });
 
 export const bulkUpdateCompaniesStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1),
+        ids: z.array(z.string().min(1)).min(1),
         status: z.enum(["ACTIVE", "INACTIVE"]),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, commitInBatches, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
     const { ids, status } = data;
-
-    const { error } = await context.supabase
-      .from("companies")
-      .update({ status, updated_at: new Date().toISOString() })
-      .in("id", ids);
-
-    if (error) throw new Error(`Gagal mengubah status perusahaan/PKT: ${error.message}`);
-
+    const now = new Date().toISOString();
     try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "BULK_UPDATE_STATUS",
-        entity: "companies",
-        entity_id: null,
-        detail: `Ubah status ${ids.length} data perusahaan/PKT menjadi ${status}`,
-      });
-    } catch {}
+      await commitInBatches(
+        db,
+        ids.map(
+          (id) => (b) => b.update(db.collection("companies").doc(id), { status, updated_at: now }),
+        ),
+      );
+    } catch (err: unknown) {
+      throw new Error(`Gagal mengubah status perusahaan/PKT: ${getErrMsg(err)}`);
+    }
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_UPDATE_STATUS",
+      entity: "companies",
+      entity_id: null,
+      detail: `Ubah status ${ids.length} data perusahaan/PKT menjadi ${status}`,
+    });
 
     return { ok: true, count: ids.length };
   });
 
 export const clearAllCompanies = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, fetchAllDocs, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    // 1. Delete company_quotas
     try {
-      await context.supabase
-        .from("company_quotas")
-        .delete()
-        .neq("id", "00000000-0000-0000-0000-000000000000");
-    } catch {}
+      const [quotas, demands, interns, companies] = await Promise.all([
+        fetchAllDocs(db, "company_quotas"),
+        fetchAllDocs(db, "competency_demand"),
+        fetchAllDocs(db, "internships"),
+        fetchAllDocs(db, "companies"),
+      ]);
 
-    // 2. Delete competency_demand
-    try {
-      await context.supabase
-        .from("competency_demand")
-        .delete()
-        .neq("id", "00000000-0000-0000-0000-000000000000");
-    } catch {}
-
-    // 3. Unlink or clean up internships referencing companies
-    try {
-      const { error: nullErr } = await context.supabase
-        .from("internships")
-        .update({ company_id: null as any })
-        .neq("id", "00000000-0000-0000-0000-000000000000");
-
-      if (nullErr) {
-        // If company_id has a strict NOT NULL constraint, clean up internship dependencies
-        await context.supabase
-          .from("attendance")
-          .delete()
-          .neq("id", "00000000-0000-0000-0000-000000000000");
-        await context.supabase
-          .from("evaluations")
-          .delete()
-          .neq("id", "00000000-0000-0000-0000-000000000000");
-        await context.supabase
-          .from("internship_reports")
-          .delete()
-          .neq("id", "00000000-0000-0000-0000-000000000000");
-        await context.supabase
-          .from("internships")
-          .delete()
-          .neq("id", "00000000-0000-0000-0000-000000000000");
+      const now = new Date().toISOString();
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const q of quotas) ops.push((b) => b.delete(db.collection("company_quotas").doc(q.id)));
+      for (const d of demands) {
+        ops.push((b) => b.delete(db.collection("competency_demand").doc(d.id)));
       }
-    } catch {}
+      for (const i of interns) {
+        ops.push((b) =>
+          b.update(db.collection("internships").doc(i.id), { company_id: null, updated_at: now }),
+        );
+      }
+      for (const c of companies) ops.push((b) => b.delete(db.collection("companies").doc(c.id)));
 
-    // 4. Delete all companies
-    const { error } = await context.supabase
-      .from("companies")
-      .delete()
-      .neq("id", "00000000-0000-0000-0000-000000000000");
+      await commitInBatches(db, ops);
+    } catch (err: unknown) {
+      throw new Error(`Gagal mengosongkan database perusahaan: ${getErrMsg(err)}`);
+    }
 
-    if (error) throw new Error(`Gagal mengosongkan database perusahaan: ${error.message}`);
-
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE_ALL",
-        entity: "companies",
-        entity_id: null,
-        detail: "Mengosongkan seluruh data perusahaan tempat magang untuk upload ulang",
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE_ALL",
+      entity: "companies",
+      entity_id: null,
+      detail: "Mengosongkan seluruh data perusahaan tempat magang untuk upload ulang",
+    });
 
     return { ok: true };
   });
 
 export const saveCompanyBranch = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        companyId: z.string().uuid(),
+        companyId: z.string().min(1),
         branch: z.object({
           id: z.string().optional(),
           branch_name: z.string().trim().min(1, "Nama Cabang PKT wajib diisi"),
@@ -1951,18 +2080,16 @@ export const saveCompanyBranch = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    const { data: comp } = await context.supabase
-      .from("companies")
-      .select("address")
-      .eq("id", data.companyId)
-      .maybeSingle();
+    const compSnap = await db.collection("companies").doc(data.companyId).get();
+    if (!compSnap.exists) throw new Error("Perusahaan tidak ditemukan.");
 
-    if (!comp) throw new Error("Perusahaan tidak ditemukan.");
-
+    const comp = compSnap.data() as { address?: string | null };
     let rawAddress = comp.address || "";
-    let branches: any[] = [];
+    let branches: Array<Record<string, unknown>> = [];
     if (rawAddress.includes("<!--meta:")) {
       try {
         const match = rawAddress.match(/<!--meta:(.*?)-->/);
@@ -1970,7 +2097,9 @@ export const saveCompanyBranch = createServerFn({ method: "POST" })
           const meta = JSON.parse(match[1]);
           if (Array.isArray(meta.branches)) branches = meta.branches;
         }
-      } catch {}
+      } catch {
+        // ignore malformed metadata
+      }
       rawAddress = rawAddress.replace(/<!--meta:.*?-->/, "").trim();
     }
 
@@ -1983,7 +2112,7 @@ export const saveCompanyBranch = createServerFn({ method: "POST" })
       province: data.branch.province || null,
     };
 
-    const existingIdx = branches.findIndex((b) => b.id === branchId);
+    const existingIdx = branches.findIndex((b) => b["id"] === branchId);
     if (existingIdx >= 0) {
       branches[existingIdx] = branchItem;
     } else {
@@ -1991,39 +2120,36 @@ export const saveCompanyBranch = createServerFn({ method: "POST" })
     }
 
     const newAddress = `${rawAddress} <!--meta:${JSON.stringify({ branches })}-->`.trim();
-    const { error } = await context.supabase
-      .from("companies")
-      .update({ address: newAddress })
-      .eq("id", data.companyId);
+    await db
+      .collection("companies")
+      .doc(data.companyId)
+      .update({ address: newAddress, updated_at: new Date().toISOString() });
 
-    if (error) throw new Error(`Gagal menyimpan cabang: ${error.message}`);
     return { ok: true };
   });
 
 export const deleteCompanyBranch = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        companyId: z.string().uuid(),
+        companyId: z.string().min(1),
         branchId: z.string(),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    const { data: comp } = await context.supabase
-      .from("companies")
-      .select("address")
-      .eq("id", data.companyId)
-      .maybeSingle();
+    const compSnap = await db.collection("companies").doc(data.companyId).get();
+    if (!compSnap.exists) throw new Error("Perusahaan tidak ditemukan.");
 
-    if (!comp) throw new Error("Perusahaan tidak ditemukan.");
-
+    const comp = compSnap.data() as { address?: string | null };
     let rawAddress = comp.address || "";
-    let branches: any[] = [];
+    let branches: Array<Record<string, unknown>> = [];
     if (rawAddress.includes("<!--meta:")) {
       try {
         const match = rawAddress.match(/<!--meta:(.*?)-->/);
@@ -2031,28 +2157,28 @@ export const deleteCompanyBranch = createServerFn({ method: "POST" })
           const meta = JSON.parse(match[1]);
           if (Array.isArray(meta.branches)) branches = meta.branches;
         }
-      } catch {}
+      } catch {
+        // ignore malformed metadata
+      }
       rawAddress = rawAddress.replace(/<!--meta:.*?-->/, "").trim();
     }
 
-    branches = branches.filter((b) => b.id !== data.branchId);
-
+    branches = branches.filter((b) => b["id"] !== data.branchId);
     const newAddress =
       branches.length > 0
         ? `${rawAddress} <!--meta:${JSON.stringify({ branches })}-->`.trim()
         : rawAddress;
 
-    const { error } = await context.supabase
-      .from("companies")
-      .update({ address: newAddress })
-      .eq("id", data.companyId);
+    await db
+      .collection("companies")
+      .doc(data.companyId)
+      .update({ address: newAddress, updated_at: new Date().toISOString() });
 
-    if (error) throw new Error(`Gagal menghapus cabang: ${error.message}`);
     return { ok: true };
   });
 
 export const importCompanyBranchesBulk = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -2068,12 +2194,14 @@ export const importCompanyBranchesBulk = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, fetchAllDocs, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { items } = data;
     if (items.length === 0) return { success: true, count: 0 };
 
-    // Group branches by company_name
     const grouped = new Map<string, Array<{ branch_name: string; address: string }>>();
     for (const item of items) {
       const cName = item.company_name.trim();
@@ -2084,25 +2212,35 @@ export const importCompanyBranchesBulk = createServerFn({ method: "POST" })
       });
     }
 
-    const { data: existingCompanies } = await context.supabase
-      .from("companies")
-      .select("id, name, company_code, address");
+    const [existingCompanies, allInterns] = await Promise.all([
+      fetchAllDocs<{ name?: string; company_code?: string; address?: string | null }>(
+        db,
+        "companies",
+      ),
+      fetchAllDocs<{ approval_note?: string | null; company_id?: string | null }>(
+        db,
+        "internships",
+      ),
+    ]);
 
-    const existingMap = new Map<string, any>();
-    (existingCompanies || []).forEach((c) => {
-      existingMap.set(c.name.toLowerCase().trim(), c);
+    const existingMap = new Map<string, (typeof existingCompanies)[number]>();
+    existingCompanies.forEach((c) => {
+      if (c.name) existingMap.set(c.name.toLowerCase().trim(), c);
     });
 
+    const now = new Date().toISOString();
+    const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
     let processedCount = 0;
 
     for (const [companyName, branchList] of grouped.entries()) {
       const cLower = companyName.toLowerCase().trim();
       let companyId: string;
       let rawAddress = "";
-      let existingBranches: any[] = [];
+      let existingBranches: Array<Record<string, unknown>> = [];
+      let isNewCompany = false;
 
       if (existingMap.has(cLower)) {
-        const existing = existingMap.get(cLower);
+        const existing = existingMap.get(cLower)!;
         companyId = existing.id;
         rawAddress = existing.address || "";
         if (rawAddress.includes("<!--meta:")) {
@@ -2112,41 +2250,31 @@ export const importCompanyBranchesBulk = createServerFn({ method: "POST" })
               const meta = JSON.parse(match[1]);
               if (Array.isArray(meta.branches)) existingBranches = meta.branches;
             }
-          } catch {}
+          } catch {
+            // ignore malformed metadata
+          }
           rawAddress = rawAddress.replace(/<!--meta:.*?-->/, "").trim();
         }
       } else {
-        // Create new company
-        const code = companyName
-          .split(" ")
-          .map((w) => w[0])
-          .join("")
-          .toUpperCase()
-          .slice(0, 10);
-        const { data: inserted, error: insErr } = await context.supabase
-          .from("companies")
-          .insert({
-            name: companyName,
-            company_code: code,
-            address: branchList[0]?.address || "-",
-            status: "ACTIVE",
-          })
-          .select("id")
-          .single();
-
-        if (insErr || !inserted) continue;
-        companyId = inserted.id;
+        isNewCompany = true;
+        companyId = globalThis.crypto.randomUUID();
         rawAddress = branchList[0]?.address || "-";
       }
 
-      // Merge branches
-      const branchMap = new Map<string, any>();
-      existingBranches.forEach((b) => branchMap.set(b.branch_name.toLowerCase().trim(), b));
+      const branchMap = new Map<string, Record<string, unknown>>();
+      existingBranches.forEach((b) =>
+        branchMap.set(
+          String(b["branch_name"] || "")
+            .toLowerCase()
+            .trim(),
+          b,
+        ),
+      );
 
       branchList.forEach((b, idx) => {
         const bLower = b.branch_name.toLowerCase().trim();
         branchMap.set(bLower, {
-          id: branchMap.get(bLower)?.id || `branch-${Date.now()}-${idx}`,
+          id: branchMap.get(bLower)?.["id"] || `branch-${Date.now()}-${idx}`,
           branch_name: b.branch_name,
           address: b.address,
         });
@@ -2156,98 +2284,127 @@ export const importCompanyBranchesBulk = createServerFn({ method: "POST" })
       const newAddress =
         `${rawAddress} <!--meta:${JSON.stringify({ branches: mergedBranches })}-->`.trim();
 
-      await context.supabase.from("companies").update({ address: newAddress }).eq("id", companyId);
+      if (isNewCompany) {
+        const code = companyName
+          .split(" ")
+          .map((w) => w[0])
+          .join("")
+          .toUpperCase()
+          .slice(0, 10);
+        ops.push((b) =>
+          b.set(db.collection("companies").doc(companyId), {
+            id: companyId,
+            name: companyName,
+            company_code: code || `PKT-${Date.now().toString().slice(-4)}`,
+            address: newAddress,
+            status: "ACTIVE",
+            created_at: now,
+            updated_at: now,
+          }),
+        );
+      } else {
+        ops.push((b) =>
+          b.update(db.collection("companies").doc(companyId), {
+            address: newAddress,
+            updated_at: now,
+          }),
+        );
+      }
 
-      // Re-link existing internships that match any branch in this company
-      try {
-        const { data: allInterns } = await context.supabase
-          .from("internships")
-          .select("id, approval_note");
-
-        for (const intern of allInterns || []) {
-          const note = intern.approval_note || "";
-          let targetPkt = "";
-          if (note.includes("<!--meta:")) {
-            try {
-              const match = note.match(/<!--meta:(.*?)-->/);
-              if (match && match[1]) {
-                const meta = JSON.parse(match[1]);
-                if (meta.target_pkt) targetPkt = String(meta.target_pkt).trim().toLowerCase();
-              }
-            } catch {}
-          }
-          if (targetPkt) {
-            const matchesThisComp = mergedBranches.some((b: any) => {
-              const bName = (b.branch_name || "").toLowerCase().trim();
-              return (
-                bName === targetPkt ||
-                bName.includes(targetPkt) ||
-                targetPkt.includes(bName) ||
-                companyName.toLowerCase().includes(targetPkt)
-              );
-            });
-            if (matchesThisComp) {
-              await context.supabase
-                .from("internships")
-                .update({ company_id: companyId })
-                .eq("id", intern.id);
+      for (const intern of allInterns) {
+        const note = intern.approval_note || "";
+        let targetPkt = "";
+        if (note.includes("<!--meta:")) {
+          try {
+            const match = note.match(/<!--meta:(.*?)-->/);
+            if (match && match[1]) {
+              const meta = JSON.parse(match[1]);
+              if (meta.target_pkt) targetPkt = String(meta.target_pkt).trim().toLowerCase();
             }
+          } catch {
+            // ignore malformed metadata
           }
         }
-      } catch {}
+        if (targetPkt) {
+          const matchesThisComp = mergedBranches.some((b) => {
+            const bName = String(b["branch_name"] || "")
+              .toLowerCase()
+              .trim();
+            return (
+              bName === targetPkt ||
+              bName.includes(targetPkt) ||
+              targetPkt.includes(bName) ||
+              companyName.toLowerCase().includes(targetPkt)
+            );
+          });
+          if (matchesThisComp && intern.company_id !== companyId) {
+            ops.push((b) =>
+              b.update(db.collection("internships").doc(intern.id), {
+                company_id: companyId,
+                updated_at: now,
+              }),
+            );
+          }
+        }
+      }
 
       processedCount += branchList.length;
     }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "IMPORT_EXCEL",
-        entity: "company_branches",
-        entity_id: null,
-        detail: `Import bulk ${processedCount} data cabang PKT perusahaan`,
-      });
-    } catch {}
+    await commitInBatches(db, ops);
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "IMPORT_EXCEL",
+      entity: "company_branches",
+      entity_id: null,
+      detail: `Import bulk ${processedCount} data cabang PKT perusahaan`,
+    });
 
     return { success: true, count: processedCount };
   });
 
 export const seedDefaultCompaniesAndBranches = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
+    const { db, resolveCallerAccess, fetchAllDocs } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const kja = DUMMY_COMPANIES.find((c) => c.company_code === "KJA");
     const acs = DUMMY_COMPANIES.find((c) => c.company_code === "ACS");
-
     const toSeed = [kja, acs].filter(Boolean);
+
+    const existingCompanies = await fetchAllDocs<{ name?: string }>(db, "companies");
+    const now = new Date().toISOString();
 
     for (const comp of toSeed) {
       if (!comp) continue;
-      const { data: existing } = await context.supabase
-        .from("companies")
-        .select("id, address")
-        .ilike("name", comp.name)
-        .maybeSingle();
+      const existing = existingCompanies.find(
+        (c) => (c.name || "").toLowerCase() === comp.name.toLowerCase(),
+      );
 
       const metaTag = `<!--meta:${JSON.stringify({ branches: comp.branches })}-->`;
       const finalAddress = `${comp.address} ${metaTag}`.trim();
 
       if (existing) {
-        await context.supabase
-          .from("companies")
-          .update({
+        await db.collection("companies").doc(existing.id).set(
+          {
             company_code: comp.company_code,
             industry: comp.industry,
             address: finalAddress,
             city: comp.city,
             province: comp.province,
             status: "ACTIVE",
-          })
-          .eq("id", existing.id);
+            updated_at: now,
+          },
+          { merge: true },
+        );
       } else {
-        await context.supabase.from("companies").insert({
+        const docId = globalThis.crypto.randomUUID();
+        await db.collection("companies").doc(docId).set({
+          id: docId,
           name: comp.name,
           company_code: comp.company_code,
           industry: comp.industry,
@@ -2255,6 +2412,8 @@ export const seedDefaultCompaniesAndBranches = createServerFn({ method: "POST" }
           city: comp.city,
           province: comp.province,
           status: "ACTIVE",
+          created_at: now,
+          updated_at: now,
         });
       }
     }
@@ -2263,12 +2422,12 @@ export const seedDefaultCompaniesAndBranches = createServerFn({ method: "POST" }
   });
 
 export const saveQuota = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
-        company_id: z.string().uuid(),
+        id: z.string().min(1).optional(),
+        company_id: z.string().min(1),
         competency: z.string().trim().min(2).max(80),
         period: z
           .string()
@@ -2280,20 +2439,62 @@ export const saveQuota = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
-    const { id, ...values } = data;
-    const query = id
-      ? context.supabase.from("company_quotas").update(values).eq("id", id)
-      : context.supabase.from("company_quotas").insert(values);
-    const { error } = await query;
-    if (error)
-      throw new Error(
-        "Kuota gagal disimpan. Kombinasi perusahaan, kompetensi, dan periode harus unik.",
+    const { db, resolveCallerAccess, quotaDocId } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
+    const { id, company_id, competency, period, quota } = data;
+    const targetDocId = quotaDocId(company_id, competency, period);
+    const targetRef = db.collection("company_quotas").doc(targetDocId);
+    const targetSnap = await targetRef.get();
+    const now = new Date().toISOString();
+
+    if (id) {
+      if (id !== targetDocId && targetSnap.exists) {
+        throw new Error(
+          "Kuota gagal disimpan. Kombinasi perusahaan, kompetensi, dan periode harus unik.",
+        );
+      }
+      const oldSnap = await db.collection("company_quotas").doc(id).get();
+      const oldData = oldSnap.exists ? (oldSnap.data() as Record<string, unknown>) : {};
+      await targetRef.set(
+        {
+          id: targetDocId,
+          company_id,
+          competency,
+          period,
+          quota,
+          used_quota: Number(oldData["used_quota"] ?? 0),
+          created_at: (oldData["created_at"] as string | undefined) ?? now,
+          updated_at: now,
+        },
+        { merge: true },
       );
+      if (id !== targetDocId && oldSnap.exists) {
+        await db.collection("company_quotas").doc(id).delete();
+      }
+    } else {
+      if (targetSnap.exists) {
+        throw new Error(
+          "Kuota gagal disimpan. Kombinasi perusahaan, kompetensi, dan periode harus unik.",
+        );
+      }
+      await targetRef.set({
+        id: targetDocId,
+        company_id,
+        competency,
+        period,
+        quota,
+        used_quota: 0,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+
     return { ok: true };
   });
 
-export function normalizeInternshipStatus(raw: any, fallback: string = "Peserta Baru"): string {
+export function normalizeInternshipStatus(raw: unknown, fallback: string = "Peserta Baru"): string {
   if (!raw) return fallback;
   const str = String(raw).trim();
   const lower = str.toLowerCase();
@@ -2330,46 +2531,199 @@ export function normalizeInternshipStatus(raw: any, fallback: string = "Peserta 
   if (lower.includes("aktif") || lower.includes("sedang")) {
     return "Aktif Magang";
   }
-  // If accidentally matched "Kelas XI" / "Kelas XII" / "Alumni", fallback to Peserta Baru
   if (lower.startsWith("kelas") || lower.includes("alumni") || lower.includes("siswa")) {
     return fallback;
   }
   return str || fallback;
 }
 
-export const listInternships = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    if (isDemoEmail(context.claims?.email)) {
-      return DUMMY_INTERNSHIPS;
-    }
-    let rawData: any[] = [];
-    try {
-      const { data, error } = await context.supabase
-        .from("internships")
-        .select(
-          "*, students(id, name, student_number, email, phone, competency, birth_date, gender), schools(id, name, city, school_code), companies(id, name, city), evaluations(final_score)",
-        )
-        .order("created_at", { ascending: false });
+interface InternshipListItem {
+  id: string;
+  student_id: string;
+  company_id: string;
+  school_id: string;
+  competency: string;
+  status: string;
+  period: string | null;
+  start_date: string | null;
+  end_date: string | null;
+  approval_note: string | null;
+  rejection_note: string | null;
+  batch_no: string;
+  training_center: string;
+  student_name: string;
+  participant_name?: string;
+  mentor: string | null;
+  city: string | null;
+  driving_skill: string;
+  student_status: string;
+  target_pkt: string;
+  jobdesk: string;
+  placement_month: string;
+  email: string | null;
+  phone: string | null;
+  internship_status: string;
+  created_at?: string;
+  updated_at?: string;
+  students: {
+    id?: string;
+    name: string | null;
+    student_number: string | null;
+    email?: string | null;
+    phone?: string | null;
+    competency?: string | null;
+    birth_date?: string | null;
+    gender?: string | null;
+  } | null;
+  schools: {
+    id?: string;
+    name: string | null;
+    city?: string | null;
+    school_code?: string | null;
+  } | null;
+  companies: {
+    id?: string;
+    name: string | null;
+    city?: string | null;
+  } | null;
+  evaluations: { final_score?: number | null } | null;
+}
 
-      if (error || !data) {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const { data: admData } = await supabaseAdmin
-          .from("internships")
-          .select(
-            "*, students(id, name, student_number, email, phone, competency, birth_date, gender), schools(id, name, city, school_code), companies(id, name, city), evaluations(final_score)",
-          )
-          .order("created_at", { ascending: false });
-        rawData = admData || [];
+export const listInternships = createServerFn({ method: "GET" })
+  .middleware([requireFirebaseAuth])
+  .handler(async ({ context }): Promise<InternshipListItem[]> => {
+    if (isDemoEmail(context.claims?.email)) {
+      return DUMMY_INTERNSHIPS.map((d): InternshipListItem => ({
+        ...d,
+        student_name: d.participant_name,
+        period: null,
+        start_date: null,
+        end_date: null,
+        approval_note: null,
+        rejection_note: null,
+        evaluations: null,
+      }));
+    }
+
+    type RawInternshipItem = {
+      id: string;
+      student_id: string;
+      company_id: string;
+      school_id: string;
+      competency: string;
+      status: string;
+      period: string | null;
+      start_date: string | null;
+      end_date: string | null;
+      approval_note: string | null;
+      rejection_note: string | null;
+      created_at?: string;
+      updated_at?: string;
+      students: InternshipListItem["students"];
+      schools: InternshipListItem["schools"];
+      companies: InternshipListItem["companies"];
+      evaluations: InternshipListItem["evaluations"];
+    };
+
+    let rawData: RawInternshipItem[] = [];
+    try {
+      const { db, resolveCallerAccess, fetchAllDocs, fetchDocsByIds } = await getOps();
+      const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+      let internships: Array<Record<string, unknown> & { id: string }>;
+      if (caller.isAdmin) {
+        internships = await fetchAllDocs<Record<string, unknown>>(db, "internships");
+      } else if (caller.schoolId) {
+        const snap = await db
+          .collection("internships")
+          .where("school_id", "==", caller.schoolId)
+          .get();
+        internships = snap.docs.map((d) => ({
+          ...(d.data() as Record<string, unknown>),
+          id: d.id,
+        }));
       } else {
-        rawData = data;
+        internships = [];
       }
+
+      internships.sort((a, b) =>
+        String(b["created_at"] || "").localeCompare(String(a["created_at"] || "")),
+      );
+
+      const studentIds = internships
+        .map((i) => i["student_id"] as string | undefined)
+        .filter((v): v is string => Boolean(v));
+      const schoolIds = internships
+        .map((i) => i["school_id"] as string | undefined)
+        .filter((v): v is string => Boolean(v));
+      const companyIds = internships
+        .map((i) => i["company_id"] as string | undefined)
+        .filter((v): v is string => Boolean(v));
+      const internshipIds = internships.map((i) => i.id);
+
+      const [studentMap, schoolMap, companyMap, evalMap] = await Promise.all([
+        fetchDocsByIds<Record<string, unknown>>(db, "students", studentIds),
+        fetchDocsByIds<Record<string, unknown>>(db, "schools", schoolIds),
+        fetchDocsByIds<Record<string, unknown>>(db, "companies", companyIds),
+        fetchDocsByIds<Record<string, unknown>>(db, "evaluations", internshipIds),
+      ]);
+
+      rawData = internships.map((item) => {
+        const stu = item["student_id"] ? studentMap.get(String(item["student_id"])) : undefined;
+        const sch = item["school_id"] ? schoolMap.get(String(item["school_id"])) : undefined;
+        const comp = item["company_id"] ? companyMap.get(String(item["company_id"])) : undefined;
+        const ev = evalMap.get(item.id);
+
+        return {
+          id: item.id,
+          student_id: String(item["student_id"] ?? ""),
+          company_id: String(item["company_id"] ?? ""),
+          school_id: String(item["school_id"] ?? ""),
+          competency: String(item["competency"] ?? ""),
+          status: String(item["status"] ?? "SUBMITTED"),
+          period: (item["period"] as string | null) ?? null,
+          start_date: (item["start_date"] as string | null) ?? null,
+          end_date: (item["end_date"] as string | null) ?? null,
+          approval_note: (item["approval_note"] as string | null) ?? null,
+          rejection_note: (item["rejection_note"] as string | null) ?? null,
+          ...(typeof item["created_at"] === "string" ? { created_at: item["created_at"] } : {}),
+          ...(typeof item["updated_at"] === "string" ? { updated_at: item["updated_at"] } : {}),
+          students: stu
+            ? {
+                id: stu.id,
+                name: (stu["name"] as string | null) ?? null,
+                student_number: (stu["student_number"] as string | null) ?? null,
+                email: (stu["email"] as string | null) ?? null,
+                phone: (stu["phone"] as string | null) ?? null,
+                competency: (stu["competency"] as string | null) ?? null,
+                birth_date: (stu["birth_date"] as string | null) ?? null,
+                gender: (stu["gender"] as string | null) ?? null,
+              }
+            : null,
+          schools: sch
+            ? {
+                id: sch.id,
+                name: (sch["name"] as string | null) ?? null,
+                city: (sch["city"] as string | null) ?? null,
+                school_code: (sch["school_code"] as string | null) ?? null,
+              }
+            : null,
+          companies: comp
+            ? {
+                id: comp.id,
+                name: (comp["name"] as string | null) ?? null,
+                city: (comp["city"] as string | null) ?? null,
+              }
+            : null,
+          evaluations: ev ? { final_score: Number(ev["final_score"] ?? 0) } : null,
+        };
+      });
     } catch (err) {
       console.warn("listInternships error, returning empty list fallback:", err);
       rawData = [];
     }
 
-    const enriched = (rawData || []).map((item: any) => {
+    return rawData.map((item): InternshipListItem => {
       let batch_no = "Intra 3";
       let training_center = item.schools?.name || "-";
       let student_name = item.students?.name || "-";
@@ -2410,15 +2764,14 @@ export const listInternships = createServerFn({ method: "GET" })
             if (meta.internship_status) internship_status = meta.internship_status;
           }
         } catch {
-          // ignore
+          // ignore malformed metadata
         }
       }
 
-      if (email && email.includes("<!--meta:")) {
+      if (email && typeof email === "string" && email.includes("<!--meta:")) {
         email = email.replace(/<!--meta:.*?-->/, "").trim() || null;
       }
 
-      // Normalization to ensure Peserta Baru / Peserta Pengganti is always consistent
       internship_status = normalizeInternshipStatus(internship_status, "Peserta Baru");
 
       return {
@@ -2438,12 +2791,10 @@ export const listInternships = createServerFn({ method: "GET" })
         internship_status,
       };
     });
-
-    return enriched;
   });
 
 export const importInternshipsBulk = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -2473,181 +2824,138 @@ export const importInternshipsBulk = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const { db, resolveCallerAccess, fetchAllDocs, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { items, upsert } = data;
+    const now = new Date().toISOString();
 
-    // 1. Bulk Fetch Existing Schools & Companies
-    const [schoolsRes, companiesRes] = await Promise.all([
-      supabase.from("schools").select("id, name, school_code"),
-      supabase.from("companies").select("id, name, company_code, address"),
+    const [schoolsList, companiesList, existingStudents, existingInternships] = await Promise.all([
+      fetchAllDocs<{ name: string; school_code?: string }>(db, "schools"),
+      fetchAllDocs<{
+        id: string;
+        name: string;
+        company_code?: string | null;
+        address?: string | null;
+      }>(db, "companies"),
+      fetchAllDocs<{ name: string; school_id?: string; student_number?: string }>(db, "students"),
+      fetchAllDocs<{ student_id?: string; created_at?: string }>(db, "internships"),
     ]);
 
     const schoolMap = new Map<string, string>();
-    (schoolsRes.data ?? []).forEach((s) => {
-      schoolMap.set(s.name.toLowerCase().trim(), s.id);
-    });
+    schoolsList.forEach((s) => schoolMap.set(s.name.toLowerCase().trim(), s.id));
 
-    const existingCompanies: Array<{
-      id: string;
-      name: string;
-      company_code?: string | null;
-      address?: string | null;
-    }> = (companiesRes.data as any) ?? [];
+    const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
 
-    // 2. Bulk Identify & Create Missing Schools
-    const missingSchools = new Map<string, { name: string; city?: string | null }>();
-    items.forEach((item) => {
+    // Create missing schools
+    let codeIdx = schoolMap.size + 1;
+    for (const item of items) {
       const key = item.training_center.toLowerCase().trim();
-      if (!schoolMap.has(key) && !missingSchools.has(key)) {
-        missingSchools.set(key, { name: item.training_center.trim(), city: item.city });
+      if (!schoolMap.has(key)) {
+        const schId = globalThis.crypto.randomUUID();
+        schoolMap.set(key, schId);
+        ops.push((b) =>
+          b.set(db.collection("schools").doc(schId), {
+            id: schId,
+            name: item.training_center.trim(),
+            school_code: `TC-${String(codeIdx++).padStart(3, "0")}`,
+            city: item.city || "Indonesia",
+            status: "ACTIVE",
+            created_at: now,
+            updated_at: now,
+          }),
+        );
       }
-    });
-
-    if (missingSchools.size > 0) {
-      let codeIdx = schoolMap.size + 1;
-      const newSchoolsPayload = Array.from(missingSchools.values()).map((sch) => ({
-        name: sch.name,
-        school_code: `TC-${String(codeIdx++).padStart(3, "0")}`,
-        city: sch.city || "Indonesia",
-        status: "ACTIVE",
-      }));
-
-      const { data: createdSchools } = await supabase
-        .from("schools")
-        .insert(newSchoolsPayload)
-        .select("id, name");
-
-      (createdSchools ?? []).forEach((sch) => {
-        schoolMap.set(sch.name.toLowerCase().trim(), sch.id);
-      });
     }
 
-    // 3. Smart PKT Synchronization (DO NOT create duplicate companies if already exists!)
+    // Match or create missing companies
+    const existingCompanies = [...companiesList];
     const resolvedCompanyMap = new Map<string, string>();
-    const missingCompanies = new Map<string, { name: string; city?: string | null }>();
-
-    items.forEach((item) => {
+    let compIdx = existingCompanies.length + 1;
+    for (const item of items) {
       const rawTarget = item.target_pkt.trim();
       const key = rawTarget.toLowerCase();
-      if (resolvedCompanyMap.has(key)) return;
+      if (resolvedCompanyMap.has(key)) continue;
 
       const matchedId = findMatchingCompanyId(rawTarget, existingCompanies);
       if (matchedId) {
         resolvedCompanyMap.set(key, matchedId);
-      } else if (!missingCompanies.has(key)) {
-        missingCompanies.set(key, { name: rawTarget, city: item.city });
+      } else {
+        const compId = globalThis.crypto.randomUUID();
+        const newComp = {
+          id: compId,
+          name: rawTarget,
+          company_code: `PKT-${String(compIdx++).padStart(3, "0")}`,
+          city: item.city || "Indonesia",
+          industry: "Perbankan / Pengelolaan Kas",
+          status: "ACTIVE",
+          created_at: now,
+          updated_at: now,
+        };
+        resolvedCompanyMap.set(key, compId);
+        existingCompanies.push(newComp);
+        ops.push((b) => b.set(db.collection("companies").doc(compId), newComp));
       }
-    });
-
-    if (missingCompanies.size > 0) {
-      let compIdx = existingCompanies.length + 1;
-      const newCompaniesPayload = Array.from(missingCompanies.values()).map((comp) => ({
-        name: comp.name,
-        company_code: `PKT-${String(compIdx++).padStart(3, "0")}`,
-        city: comp.city || "Indonesia",
-        industry: "Perbankan / Pengelolaan Kas",
-        status: "ACTIVE",
-      }));
-
-      const { data: createdCompanies } = await supabase
-        .from("companies")
-        .insert(newCompaniesPayload)
-        .select("id, name, company_code, address");
-
-      (createdCompanies ?? []).forEach((c) => {
-        resolvedCompanyMap.set(c.name.toLowerCase().trim(), c.id);
-        existingCompanies.push(c);
-      });
     }
 
-    // 4. Bulk Fetch & Create Students
-    const { data: existingStudents } = await supabase
-      .from("students")
-      .select("id, name, school_id, student_number");
-
+    // Match or create missing students
     const studentMap = new Map<string, string>();
-    (existingStudents ?? []).forEach((st) => {
+    existingStudents.forEach((st) => {
       studentMap.set(`${st.school_id}_${st.name.toLowerCase().trim()}`, st.id);
     });
 
-    const missingStudents = new Map<string, any>();
-    items.forEach((item) => {
+    for (const item of items) {
       const schoolId = schoolMap.get(item.training_center.toLowerCase().trim());
-      if (!schoolId) return;
-
+      if (!schoolId) continue;
       const stKey = `${schoolId}_${item.student_name.toLowerCase().trim()}`;
-      if (!studentMap.has(stKey) && !missingStudents.has(stKey)) {
+      if (!studentMap.has(stKey)) {
+        const stuId = globalThis.crypto.randomUUID();
         const nameSlug = item.student_name
           .toUpperCase()
           .replace(/[^A-Z0-9]/g, "")
           .slice(0, 20);
-        const stuNumber = `${nameSlug}-${String(studentMap.size + missingStudents.size + 1).padStart(3, "0")}`;
-
-        missingStudents.set(stKey, {
-          school_id: schoolId,
-          student_number: stuNumber,
-          name: item.student_name.trim(),
-          competency: item.student_status || "Kelas XII",
-          status: "Aktif Akademi",
-          phone: item.phone || null,
-          email: item.email || null,
-        });
+        const stuNumber = `${nameSlug}-${String(studentMap.size + 1).padStart(3, "0")}`;
+        studentMap.set(stKey, stuId);
+        ops.push((b) =>
+          b.set(db.collection("students").doc(stuId), {
+            id: stuId,
+            school_id: schoolId,
+            student_number: stuNumber,
+            name: item.student_name.trim(),
+            competency: item.student_status || "Kelas XII",
+            status: "Aktif Akademi",
+            phone: item.phone || null,
+            email: item.email || null,
+            created_at: now,
+            updated_at: now,
+          }),
+        );
       }
-    });
+    }
 
-    if (missingStudents.size > 0) {
-      const studentChunks: any[][] = [];
-      const allNewStudents = Array.from(missingStudents.values());
-      for (let i = 0; i < allNewStudents.length; i += 100) {
-        studentChunks.push(allNewStudents.slice(i, i + 100));
-      }
-
-      for (const chunk of studentChunks) {
-        const { data: createdStudents } = await supabase
-          .from("students")
-          .insert(chunk)
-          .select("id, name, school_id");
-
-        (createdStudents ?? []).forEach((st) => {
-          studentMap.set(`${st.school_id}_${st.name.toLowerCase().trim()}`, st.id);
+    const existingInternshipMap = new Map<string, { id: string; created_at?: string }>();
+    for (const intItem of existingInternships) {
+      if (intItem.student_id) {
+        existingInternshipMap.set(intItem.student_id, {
+          id: intItem.id,
+          ...(intItem.created_at ? { created_at: intItem.created_at } : {}),
         });
       }
     }
 
-    // 5. Bulk Fetch Existing Internships
-    const allStudentIds = Array.from(studentMap.values());
-    const existingInternshipMap = new Map<string, string>();
-
-    // Fetch in chunks of 200 student IDs
-    for (let i = 0; i < allStudentIds.length; i += 200) {
-      const idChunk = allStudentIds.slice(i, i + 200);
-      const { data: intList } = await supabase
-        .from("internships")
-        .select("id, student_id")
-        .in("student_id", idChunk);
-
-      (intList ?? []).forEach((intItem) => {
-        existingInternshipMap.set(intItem.student_id, intItem.id);
-      });
-    }
-
-    // 6. Prepare Batch Inserts and Updates for Internships
-    const toInsertInternships: any[] = [];
-    const toUpdateInternships: { id: string; payload: any }[] = [];
-
-    items.forEach((item) => {
+    let totalProcessed = 0;
+    for (const item of items) {
       const schoolId = schoolMap.get(item.training_center.toLowerCase().trim());
       const rawTarget = item.target_pkt.trim().toLowerCase();
       const companyId =
         resolvedCompanyMap.get(rawTarget) ||
         findMatchingCompanyId(item.target_pkt, existingCompanies);
-
-      if (!schoolId || !companyId) return;
+      if (!schoolId || !companyId) continue;
 
       const studentId = studentMap.get(`${schoolId}_${item.student_name.toLowerCase().trim()}`);
-      if (!studentId) return;
+      if (!studentId) continue;
 
       const metaObj = {
         batch_no: item.batch_no,
@@ -2666,73 +2974,70 @@ export const importInternshipsBulk = createServerFn({ method: "POST" })
       };
       const metaTag = `<!--meta:${JSON.stringify(metaObj)}-->`;
 
-      const existingId = existingInternshipMap.get(studentId);
-
-      if (existingId) {
-        if (upsert) {
-          toUpdateInternships.push({
-            id: existingId,
-            payload: {
+      const existing = existingInternshipMap.get(studentId);
+      if (existing) {
+        if (!upsert) continue;
+        ops.push((b) =>
+          b.set(
+            db.collection("internships").doc(existing.id),
+            {
               company_id: companyId,
               school_id: schoolId,
               competency: item.jobdesk || "CPC",
               period: item.batch_no || "2025-S1",
               status: "ACTIVE",
               approval_note: metaTag,
-              updated_at: new Date().toISOString(),
+              updated_at: now,
             },
-          });
-        }
+            { merge: true },
+          ),
+        );
+        totalProcessed += 1;
       } else {
-        toInsertInternships.push({
-          student_id: studentId,
-          company_id: companyId,
-          school_id: schoolId,
-          competency: item.jobdesk || "CPC",
-          period: item.batch_no || "2025-S1",
-          start_date: "2025-01-02",
-          end_date: "2025-06-30",
-          status: "ACTIVE",
-          approval_note: metaTag,
-        });
+        const newId = globalThis.crypto.randomUUID();
+        existingInternshipMap.set(studentId, { id: newId, created_at: now });
+        ops.push((b) =>
+          b.set(db.collection("internships").doc(newId), {
+            id: newId,
+            student_id: studentId,
+            company_id: companyId,
+            school_id: schoolId,
+            competency: item.jobdesk || "CPC",
+            period: item.batch_no || "2025-S1",
+            start_date: "2025-01-02",
+            end_date: "2025-06-30",
+            status: "ACTIVE",
+            approval_note: metaTag,
+            submitted_by: context.userId,
+            approved_by: null,
+            rejection_note: null,
+            created_at: now,
+            updated_at: now,
+          }),
+        );
+        totalProcessed += 1;
       }
+    }
+
+    await commitInBatches(db, ops);
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "IMPORT",
+      entity: "internship",
+      entity_id: null,
+      detail: `Impor massal ${totalProcessed} data peserta magang dari Excel`,
     });
-
-    // Execute Inserts in chunks of 100
-    for (let i = 0; i < toInsertInternships.length; i += 100) {
-      const chunk = toInsertInternships.slice(i, i + 100);
-      await supabase.from("internships").insert(chunk);
-    }
-
-    // Execute Updates in parallel batches of 25
-    for (let i = 0; i < toUpdateInternships.length; i += 25) {
-      const updateBatch = toUpdateInternships.slice(i, i + 25);
-      await Promise.all(
-        updateBatch.map((u) => supabase.from("internships").update(u.payload).eq("id", u.id)),
-      );
-    }
-
-    const totalProcessed = toInsertInternships.length + toUpdateInternships.length;
-
-    try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "IMPORT",
-        entity: "internship",
-        entity_id: null,
-        detail: `Impor massal ${totalProcessed} data peserta magang dari Excel`,
-      });
-    } catch {}
 
     return { success: true, count: totalProcessed };
   });
 
 export const saveInternshipParticipant = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid().optional(),
+        id: z.string().min(1).optional(),
         batch_no: z.string().trim().default("Intra 3"),
         training_center: z.string().trim().min(1),
         student_name: z.string().trim().min(1),
@@ -2751,88 +3056,91 @@ export const saveInternshipParticipant = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const { db, resolveCallerAccess, fetchAllDocs } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    let { data: school } = await supabase
-      .from("schools")
-      .select("id")
-      .ilike("name", data.training_center)
-      .maybeSingle();
+    const now = new Date().toISOString();
+    const [allSchools, allCompanies, allStudents] = await Promise.all([
+      fetchAllDocs<{ name: string }>(db, "schools"),
+      fetchAllDocs<{
+        id: string;
+        name: string;
+        company_code?: string | null;
+        address?: string | null;
+      }>(db, "companies"),
+      fetchAllDocs<{ name: string; school_id?: string }>(db, "students"),
+    ]);
 
-    if (!school) {
-      const { data: newSch } = await supabase
-        .from("schools")
-        .insert({
+    let schoolId = allSchools.find(
+      (s) => s.name.toLowerCase().trim() === data.training_center.toLowerCase().trim(),
+    )?.id;
+
+    if (!schoolId) {
+      schoolId = globalThis.crypto.randomUUID();
+      await db
+        .collection("schools")
+        .doc(schoolId)
+        .set({
+          id: schoolId,
           name: data.training_center,
           school_code: `TC-${Date.now().toString().slice(-4)}`,
           city: data.city || "Indonesia",
           status: "ACTIVE",
-        })
-        .select("id")
-        .single();
-      school = newSch;
+          created_at: now,
+          updated_at: now,
+        });
     }
 
-    if (!school) throw new Error("Gagal memvalidasi Training Center / Sekolah.");
-
-    const { data: allCompanies } = await supabase
-      .from("companies")
-      .select("id, name, company_code, address");
-
-    const matchedCompId = findMatchingCompanyId(data.target_pkt, (allCompanies as any) ?? []);
-    let comp: { id: string } | null = matchedCompId ? { id: matchedCompId } : null;
-
-    if (!comp) {
-      const { data: newComp } = await supabase
-        .from("companies")
-        .insert({
+    let compId = findMatchingCompanyId(data.target_pkt, allCompanies);
+    if (!compId) {
+      compId = globalThis.crypto.randomUUID();
+      await db
+        .collection("companies")
+        .doc(compId)
+        .set({
+          id: compId,
           name: data.target_pkt,
           company_code: `PKT-${Date.now().toString().slice(-4)}`,
           city: data.city || "Indonesia",
           industry: "Perbankan / Pengelolaan Kas",
           status: "ACTIVE",
-        })
-        .select("id")
-        .single();
-      comp = newComp;
+          created_at: now,
+          updated_at: now,
+        });
     }
 
-    if (!comp) throw new Error("Gagal memvalidasi Target PKT / Perusahaan.");
+    let stuId = allStudents.find(
+      (st) =>
+        st.school_id === schoolId &&
+        st.name.toLowerCase().trim() === data.student_name.toLowerCase().trim(),
+    )?.id;
 
-    let { data: stu } = await supabase
-      .from("students")
-      .select("id")
-      .eq("school_id", school.id)
-      .ilike("name", data.student_name)
-      .maybeSingle();
-
-    if (!stu) {
+    if (!stuId) {
+      stuId = globalThis.crypto.randomUUID();
       const nameSlug = data.student_name
         .toUpperCase()
         .replace(/[^A-Z0-9]/g, "")
         .slice(0, 20);
-      const { data: newStu } = await supabase
-        .from("students")
-        .insert({
-          school_id: school.id,
+      await db
+        .collection("students")
+        .doc(stuId)
+        .set({
+          id: stuId,
+          school_id: schoolId,
           student_number: `${nameSlug}-${Date.now().toString().slice(-4)}`,
           name: data.student_name,
           competency: data.student_status || "Kelas XII",
           status: "Aktif Akademi",
           email: data.email || null,
           phone: data.phone || null,
-        })
-        .select("id")
-        .single();
-      stu = newStu;
+          created_at: now,
+          updated_at: now,
+        });
     }
 
-    if (!stu) throw new Error("Gagal memvalidasi data siswa.");
-
     const normalizedStatus = normalizeInternshipStatus(data.internship_status, "Peserta Baru");
-
-    const metaObj = {
+    const metaTag = `<!--meta:${JSON.stringify({
       batch_no: data.batch_no,
       training_center: data.training_center,
       student_name: data.student_name,
@@ -2846,199 +3154,259 @@ export const saveInternshipParticipant = createServerFn({ method: "POST" })
       email: data.email,
       phone: data.phone,
       internship_status: normalizedStatus,
-    };
-    const metaTag = `<!--meta:${JSON.stringify(metaObj)}-->`;
+    })}-->`;
 
     if (data.id) {
-      const { error } = await supabase
-        .from("internships")
-        .update({
-          school_id: school.id,
-          company_id: comp.id,
-          student_id: stu.id,
+      await db
+        .collection("internships")
+        .doc(data.id)
+        .set(
+          {
+            school_id: schoolId,
+            company_id: compId,
+            student_id: stuId,
+            competency: data.jobdesk || "CPC",
+            period: data.batch_no || "2025-S1",
+            status: normalizedStatus === "Selesai" ? "COMPLETED" : "ACTIVE",
+            approval_note: metaTag,
+            updated_at: now,
+          },
+          { merge: true },
+        );
+    } else {
+      const newId = globalThis.crypto.randomUUID();
+      await db
+        .collection("internships")
+        .doc(newId)
+        .set({
+          id: newId,
+          school_id: schoolId,
+          company_id: compId,
+          student_id: stuId,
           competency: data.jobdesk || "CPC",
           period: data.batch_no || "2025-S1",
-          status: normalizedStatus === "Selesai" ? "COMPLETED" : "ACTIVE",
+          start_date: "2025-01-02",
+          end_date: "2025-06-30",
+          status: "ACTIVE",
           approval_note: metaTag,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", data.id);
-      if (error) throw new Error(`Gagal memperbarui data peserta magang: ${error.message}`);
-    } else {
-      const { error } = await supabase.from("internships").insert({
-        school_id: school.id,
-        company_id: comp.id,
-        student_id: stu.id,
-        competency: data.jobdesk || "CPC",
-        period: data.batch_no || "2025-S1",
-        start_date: "2025-01-02",
-        end_date: "2025-06-30",
-        status: "ACTIVE",
-        approval_note: metaTag,
-      });
-      if (error) throw new Error(`Gagal menambahkan data peserta magang: ${error.message}`);
+          submitted_by: context.userId,
+          approved_by: null,
+          rejection_note: null,
+          created_at: now,
+          updated_at: now,
+        });
     }
 
     return { success: true };
   });
 
 export const deleteInternshipParticipant = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ id: z.string().min(1) }).parse(input))
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
-
-    const { error } = await supabase.from("internships").delete().eq("id", data.id);
-    if (error) throw new Error(`Gagal menghapus data peserta magang: ${error.message}`);
+    const { db, resolveCallerAccess, cascadeDeleteInternships, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "DELETE",
-        entity: "internship",
-        entity_id: data.id,
-        detail: "Menghapus peserta magang dari dashboard",
-      });
-    } catch {}
+      await cascadeDeleteInternships(db, [data.id]);
+    } catch (err: unknown) {
+      throw new Error(`Gagal menghapus data peserta magang: ${getErrMsg(err)}`);
+    }
+
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE",
+      entity: "internship",
+      entity_id: data.id,
+      detail: "Menghapus peserta magang dari dashboard",
+    });
 
     return { success: true };
   });
 
 export const bulkUpdateInternshipsStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 peserta magang"),
+        ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 peserta magang"),
         status: z.string().trim().min(1),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const { db, resolveCallerAccess, fetchDocsByIds, commitInBatches, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
     const { ids, status } = data;
+    const existingMap = await fetchDocsByIds<{ approval_note?: string | null }>(
+      db,
+      "internships",
+      ids,
+    );
+    const now = new Date().toISOString();
 
-    const { data: existingList } = await supabase
-      .from("internships")
-      .select("id, approval_note, status")
-      .in("id", ids);
+    const ops = Array.from(existingMap.values()).map((intItem) => {
+      const updatedNote = mergeMetadata(intItem.approval_note, { internship_status: status });
+      return (b: FirebaseFirestore.WriteBatch) =>
+        b.update(db.collection("internships").doc(intItem.id), {
+          approval_note: updatedNote,
+          status: status === "Selesai" ? "COMPLETED" : "ACTIVE",
+          updated_at: now,
+        });
+    });
 
-    for (let i = 0; i < (existingList ?? []).length; i += 25) {
-      const chunk = (existingList ?? []).slice(i, i + 25);
-      await Promise.all(
-        chunk.map(async (intItem) => {
-          const updatedNote = mergeMetadata(intItem.approval_note, { internship_status: status });
+    await commitInBatches(db, ops);
 
-          return supabase
-            .from("internships")
-            .update({
-              approval_note: updatedNote,
-              status: status === "Selesai" ? "COMPLETED" : "ACTIVE",
-              updated_at: new Date().toISOString(),
-            })
-            .eq("id", intItem.id);
-        }),
-      );
-    }
-
-    try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "BULK_UPDATE",
-        entity: "internship",
-        entity_id: null,
-        detail: `Bulk update ${ids.length} peserta magang ke status ${status}`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_UPDATE",
+      entity: "internship",
+      entity_id: null,
+      detail: `Bulk update ${ids.length} peserta magang ke status ${status}`,
+    });
 
     return { success: true, count: ids.length };
   });
 
 export const bulkDeleteInternships = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        ids: z.array(z.string().uuid()).min(1, "Pilih minimal 1 peserta"),
+        ids: z.array(z.string().min(1)).min(1, "Pilih minimal 1 peserta"),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { supabase, userId } = context;
-    await assertAdminRole(supabase, userId);
+    const { db, resolveCallerAccess, cascadeDeleteInternships, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
 
-    for (let i = 0; i < data.ids.length; i += 100) {
-      const chunk = data.ids.slice(i, i + 100);
-      await supabase.from("internships").delete().in("id", chunk);
-    }
+    await cascadeDeleteInternships(db, data.ids);
 
-    try {
-      await supabase.from("audit_logs").insert({
-        user_id: userId,
-        action: "BULK_DELETE",
-        entity: "internship",
-        entity_id: null,
-        detail: `Menghapus massal ${data.ids.length} data peserta magang`,
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "BULK_DELETE",
+      entity: "internship",
+      entity_id: null,
+      detail: `Menghapus massal ${data.ids.length} data peserta magang`,
+    });
 
     return { success: true, count: data.ids.length };
   });
 
 export const getInternship = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ id: z.string().min(1) }).parse(input))
   .handler(async ({ data, context }) => {
-    const { supabase } = context;
-    const { data: internship, error } = await supabase
-      .from("internships")
-      .select("*, students(*), schools(name, city), companies(name, city, industry)")
-      .eq("id", data.id)
-      .maybeSingle();
-    if (error) throw new Error("Gagal memuat detail magang.");
-    if (!internship) throw new Error("Anda tidak memiliki akses ke data ini.");
-    const [reports, attendance, evaluation, quota] = await Promise.all([
-      supabase
-        .from("internship_reports")
-        .select("*")
-        .eq("internship_id", data.id)
-        .order("report_date", { ascending: false }),
-      supabase
-        .from("attendance")
-        .select("*")
-        .eq("internship_id", data.id)
-        .order("date", { ascending: false }),
-      supabase.from("evaluations").select("*").eq("internship_id", data.id).maybeSingle(),
-      supabase
-        .from("company_quotas")
-        .select("*")
-        .eq("company_id", internship.company_id)
-        .eq("competency", internship.competency)
-        .eq("period", internship.period)
-        .maybeSingle(),
-    ]);
+    const { db, resolveCallerAccess, quotaDocId, evaluationDocId } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const intSnap = await db.collection("internships").doc(data.id).get();
+    if (!intSnap.exists) throw new Error("Anda tidak memiliki akses ke data ini.");
+
+    const rawIntern = {
+      ...(intSnap.data() as {
+        student_id: string;
+        school_id: string;
+        company_id: string;
+        competency: string;
+        period: string;
+        start_date: string;
+        end_date: string;
+        status: string;
+        submitted_by?: string | null;
+        approved_by?: string | null;
+        approval_note?: string | null;
+        rejection_note?: string | null;
+        created_at?: string;
+        updated_at?: string;
+      }),
+      id: intSnap.id,
+    };
+    if (!caller.isAdmin && rawIntern.school_id !== caller.schoolId) {
+      throw new Error("Anda tidak memiliki akses ke data ini.");
+    }
+
+    const stuId = rawIntern.student_id;
+    const schId = rawIntern.school_id;
+    const compId = rawIntern.company_id;
+    const competency = rawIntern.competency || "";
+    const period = rawIntern.period || "";
+
+    const [stuSnap, schSnap, compSnap, reportsSnap, attSnap, evalSnap, quotaSnap] =
+      await Promise.all([
+        stuId ? db.collection("students").doc(stuId).get() : Promise.resolve(null),
+        schId ? db.collection("schools").doc(schId).get() : Promise.resolve(null),
+        compId ? db.collection("companies").doc(compId).get() : Promise.resolve(null),
+        db.collection("internship_reports").where("internship_id", "==", data.id).get(),
+        db.collection("attendance").where("internship_id", "==", data.id).get(),
+        db.collection("evaluations").doc(evaluationDocId(data.id)).get(),
+        compId
+          ? db
+              .collection("company_quotas")
+              .doc(quotaDocId(compId, competency, period))
+              .get()
+          : Promise.resolve(null),
+      ]);
+
+    const stuData = stuSnap?.exists ? (stuSnap.data() as Omit<StudentDoc, "id">) : null;
+    const schData = schSnap?.exists ? (schSnap.data() as Omit<SchoolDoc, "id">) : null;
+    const compData = compSnap?.exists ? (compSnap.data() as Omit<CompanyDoc, "id">) : null;
+
+    const internship = {
+      ...rawIntern,
+      students: stuData && stuSnap ? { ...stuData, id: stuSnap.id } : null,
+      schools: schData ? { name: schData.name, city: schData.city ?? null } : null,
+      companies: compData
+        ? {
+            name: compData.name,
+            city: compData.city ?? null,
+            industry: compData.industry ?? null,
+          }
+        : null,
+    };
+
+    const reports = reportsSnap.docs
+      .map((d) => ({ ...(d.data() as Omit<InternshipReportDoc, "id">), id: d.id }))
+      .sort((a, b) => (b.report_date || "").localeCompare(a.report_date || ""));
+
+    const attendance = attSnap.docs
+      .map((d) => ({ ...(d.data() as Omit<AttendanceDoc, "id">), id: d.id }))
+      .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+
+    const evaluation = evalSnap.exists
+      ? { ...(evalSnap.data() as Omit<EvaluationDoc, "id">), id: evalSnap.id }
+      : null;
+
+    const quota =
+      quotaSnap && quotaSnap.exists
+        ? { ...(quotaSnap.data() as Omit<CompanyQuotaDoc, "id">), id: quotaSnap.id }
+        : null;
+
     return {
       internship,
-      reports: reports.data ?? [],
-      attendance: attendance.data ?? [],
-      evaluation: evaluation.data ?? null,
-      quota: quota.data ?? null,
+      reports,
+      attendance,
+      evaluation,
+      quota,
     };
   });
 
 export const submitInternship = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        student_id: z.string().uuid(),
-        company_id: z.string().uuid(),
+        student_id: z.string().min(1),
+        company_id: z.string().min(1),
         competency: z.string().trim().min(2).max(80),
         period: z
           .string()
@@ -3051,18 +3419,20 @@ export const submitInternship = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    if (data.end_date <= data.start_date)
+    if (data.end_date <= data.start_date) {
       throw new Error("Tanggal selesai harus setelah tanggal mulai.");
-    const { error } = await context.supabase.rpc("submit_internship", {
-      _student_id: data.student_id,
-      _company_id: data.company_id,
-      _competency: data.competency,
-      _period: data.period,
-      _start_date: data.start_date,
-      _end_date: data.end_date,
-    });
-    if (error) {
-      const message = error.message || "";
+    }
+
+    const { db, resolveCallerAccess, submitInternshipTx } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    try {
+      await submitInternshipTx(db, {
+        caller,
+        ...data,
+      });
+    } catch (err: unknown) {
+      const message = getErrMsg(err, "");
       if (message.includes("QUOTA_FULL"))
         throw new Error("Kuota perusahaan untuk kompetensi ini sudah penuh.");
       if (message.includes("QUOTA_NOT_FOUND"))
@@ -3076,11 +3446,11 @@ export const submitInternship = createServerFn({ method: "POST" })
   });
 
 export const decideInternship = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid(),
+        id: z.string().min(1),
         decision: z.enum(["APPROVE", "REJECT"]),
         note: z.string().trim().max(500).optional().default(""),
       })
@@ -3088,14 +3458,23 @@ export const decideInternship = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertAdminRole(context.supabase, context.userId);
-    if (data.decision === "REJECT" && !data.note) throw new Error("Alasan penolakan wajib diisi.");
-    const { error } = await context.supabase.rpc(
-      data.decision === "APPROVE" ? "approve_internship" : "reject_internship",
-      { _internship_id: data.id, _note: data.note },
-    );
-    if (error) {
-      const message = error.message || "";
+    const { db, resolveCallerAccess, decideInternshipTx } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertAdminCaller(caller);
+
+    if (data.decision === "REJECT" && !data.note) {
+      throw new Error("Alasan penolakan wajib diisi.");
+    }
+
+    try {
+      await decideInternshipTx(db, {
+        caller,
+        id: data.id,
+        decision: data.decision,
+        note: data.note,
+      });
+    } catch (err: unknown) {
+      const message = getErrMsg(err, "");
       if (message.includes("QUOTA_FULL")) throw new Error("Kuota perusahaan sudah penuh.");
       if (message.includes("INVALID_STATUS"))
         throw new Error("Pengajuan ini sudah diproses sebelumnya.");
@@ -3107,33 +3486,40 @@ export const decideInternship = createServerFn({ method: "POST" })
   });
 
 export const updateInternshipStatus = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
-      .object({ id: z.string().uuid(), status: z.enum(["ACTIVE", "COMPLETED", "CANCELLED"]) })
+      .object({ id: z.string().min(1), status: z.enum(["ACTIVE", "COMPLETED", "CANCELLED"]) })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { data: current } = await context.supabase
-      .from("internships")
-      .select("status")
-      .eq("id", data.id)
-      .maybeSingle();
-    if (!current) throw new Error("Anda tidak memiliki akses ke data ini.");
+    const { db, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const ref = db.collection("internships").doc(data.id);
+    const snap = await ref.get();
+    if (!snap.exists) throw new Error("Anda tidak memiliki akses ke data ini.");
+
+    const current = snap.data() as { status?: string; school_id?: string | null };
+    if (!caller.isAdmin && current.school_id !== caller.schoolId) {
+      throw new Error("Anda tidak memiliki akses ke data ini.");
+    }
+
     const allowed: Record<string, string[]> = {
       APPROVED: ["ACTIVE", "CANCELLED"],
       ACTIVE: ["COMPLETED", "CANCELLED"],
     };
-    if (!(allowed[current.status] ?? []).includes(data.status)) {
+    if (!(allowed[current.status || ""] ?? []).includes(data.status)) {
       throw new Error("Perubahan status tidak diizinkan dari status saat ini.");
     }
-    const { error } = await context.supabase
-      .from("internships")
-      .update({ status: data.status })
-      .eq("id", data.id);
-    if (error) throw new Error("Status gagal diperbarui. Silakan coba lagi.");
-    await context.supabase.from("audit_logs").insert({
+
+    await ref.update({
+      status: data.status,
+      updated_at: new Date().toISOString(),
+    });
+
+    await writeAuditLog(db, {
       user_id: context.userId,
       action: "UPDATE",
       entity: "internship",
@@ -3144,11 +3530,11 @@ export const updateInternshipStatus = createServerFn({ method: "POST" })
   });
 
 export const saveReport = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        internship_id: z.string().uuid(),
+        internship_id: z.string().min(1),
         report_date: z.string().min(10).max(10),
         activity: z.string().trim().min(5).max(1000),
         achievement: z.string().trim().max(1000).optional().default(""),
@@ -3159,12 +3545,31 @@ export const saveReport = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { error } = await context.supabase.from("internship_reports").insert({
-      ...data,
-      created_by: context.userId,
-    });
-    if (error) throw new Error("Laporan gagal disimpan. Silakan coba lagi.");
-    await context.supabase.from("audit_logs").insert({
+    const { db, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const intSnap = await db.collection("internships").doc(data.internship_id).get();
+    if (!intSnap.exists) throw new Error("Laporan gagal disimpan. Silakan coba lagi.");
+    const intern = intSnap.data() as { school_id?: string | null };
+    if (!caller.isAdmin && intern.school_id !== caller.schoolId) {
+      throw new Error("Anda tidak memiliki akses ke data ini.");
+    }
+
+    const now = new Date().toISOString();
+    const reportId = globalThis.crypto.randomUUID();
+    await db
+      .collection("internship_reports")
+      .doc(reportId)
+      .set({
+        id: reportId,
+        ...data,
+        school_id: intern.school_id ?? null,
+        created_by: context.userId,
+        created_at: now,
+        updated_at: now,
+      });
+
+    await writeAuditLog(db, {
       user_id: context.userId,
       action: "CREATE",
       entity: "internship_report",
@@ -3175,11 +3580,11 @@ export const saveReport = createServerFn({ method: "POST" })
   });
 
 export const saveAttendance = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        internship_id: z.string().uuid(),
+        internship_id: z.string().min(1),
         date: z.string().min(10).max(10),
         status: z.enum(["PRESENT", "LATE", "ABSENT", "EXCUSED"]),
         notes: z.string().trim().max(300).optional().default(""),
@@ -3188,19 +3593,40 @@ export const saveAttendance = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { error } = await context.supabase
-      .from("attendance")
-      .upsert({ ...data }, { onConflict: "internship_id,date" });
-    if (error) throw new Error("Kehadiran gagal disimpan. Silakan coba lagi.");
+    const { db, resolveCallerAccess, attendanceDocId } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const intSnap = await db.collection("internships").doc(data.internship_id).get();
+    if (!intSnap.exists) throw new Error("Kehadiran gagal disimpan. Silakan coba lagi.");
+    const intern = intSnap.data() as { school_id?: string | null };
+    if (!caller.isAdmin && intern.school_id !== caller.schoolId) {
+      throw new Error("Anda tidak memiliki akses ke data ini.");
+    }
+
+    const docId = attendanceDocId(data.internship_id, data.date);
+    const ref = db.collection("attendance").doc(docId);
+    const existing = await ref.get();
+    const now = new Date().toISOString();
+
+    await ref.set(
+      {
+        id: docId,
+        ...data,
+        school_id: intern.school_id ?? null,
+        created_at: (existing.data()?.["created_at"] as string | undefined) ?? now,
+      },
+      { merge: true },
+    );
+
     return { ok: true };
   });
 
 export const saveEvaluation = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        internship_id: z.string().uuid(),
+        internship_id: z.string().min(1),
         technical_score: z.number().min(0).max(100),
         non_technical_score: z.number().min(0).max(100),
         discipline_score: z.number().min(0).max(100),
@@ -3211,53 +3637,58 @@ export const saveEvaluation = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    const { error } = await context.supabase
-      .from("evaluations")
-      .upsert({ ...data }, { onConflict: "internship_id" });
-    if (error) throw new Error("Penilaian gagal disimpan. Silakan coba lagi.");
-    await context.supabase.from("audit_logs").insert({
-      user_id: context.userId,
-      action: "EVALUATE",
-      entity: "internship",
-      entity_id: data.internship_id,
-      detail: "Penilaian diperbarui",
-    });
-    const { data: saved } = await context.supabase
-      .from("evaluations")
-      .select("*")
-      .eq("internship_id", data.internship_id)
-      .maybeSingle();
-    return { ok: true, evaluation: saved };
+    const { db, resolveCallerAccess, saveEvaluationTx } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    try {
+      const saved = await saveEvaluationTx(db, {
+        caller,
+        ...data,
+      });
+      return { ok: true, evaluation: saved };
+    } catch (err: unknown) {
+      const msg = getErrMsg(err, "");
+      if (msg.includes("akses")) throw err instanceof Error ? err : new Error(msg);
+      throw new Error("Penilaian gagal disimpan. Silakan coba lagi.");
+    }
   });
 
 export const getSchoolPerformance = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
-    const { data, error } = await context.supabase.rpc("school_performance");
-    if (error) throw new Error("Gagal menghitung performa sekolah.");
-    return data ?? [];
+    try {
+      const { db, resolveCallerAccess, computeSchoolPerformance } = await getOps();
+      const caller = await resolveCallerAccess(db, context.userId, context.claims);
+      return await computeSchoolPerformance(db, {
+        isAdmin: caller.isAdmin,
+        schoolId: caller.schoolId,
+      });
+    } catch {
+      throw new Error("Gagal menghitung performa sekolah.");
+    }
   });
 
 export const getForecast = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
-  .handler(async ({ context }) => {
-    const [demandRes, quotasRes, companiesRes, internshipsRes] = await Promise.all([
-      context.supabase
-        .from("competency_demand")
-        .select("competency,location,period,requested_quota"),
-      context.supabase.from("company_quotas").select("*"),
-      context.supabase.from("companies").select("id,name,company_code,city,address,industry,status"),
-      context.supabase.from("internships").select("id,company_id,competency,period,start_date,status,approval_note"),
+  .middleware([requireFirebaseAuth])
+  .handler(async () => {
+    const { db, fetchAllDocs } = await getOps();
+    const [rawDemand, _rawQuotas, rawCompanies, rawInternships] = await Promise.all([
+      fetchAllDocs<{ location?: string; requested_quota?: number }>(db, "competency_demand"),
+      fetchAllDocs(db, "company_quotas"),
+      fetchAllDocs<{ id: string; name: string; company_code?: string; city?: string | null }>(
+        db,
+        "companies",
+      ),
+      fetchAllDocs<{
+        id: string;
+        competency?: string;
+        start_date?: string | null;
+        approval_note?: string | null;
+      }>(db, "internships"),
     ]);
 
     const STANDARD_COMPETENCIES = ["CPC", "CIT", "CIT/RPL", "RPL", "FLM", "Admin"];
 
-    const rawInternships = internshipsRes.data ?? [];
-    const rawCompanies = companiesRes.data ?? [];
-    const rawDemand = demandRes.data ?? [];
-    const rawQuotas = quotasRes.data ?? [];
-
-    // 1. Tally real competencies and locations from internships
     const competencyCounts = new Map<string, number>();
     STANDARD_COMPETENCIES.forEach((c) => competencyCounts.set(c, 0));
 
@@ -3267,7 +3698,6 @@ export const getForecast = createServerFn({ method: "GET" })
     for (const intern of rawInternships) {
       let comp = intern.competency || "CPC";
       let loc = "Kab. Sidoarjo";
-      let pktName = "KJA - SIDOARJO";
 
       const note = intern.approval_note || "";
       if (note.includes("<!--meta:")) {
@@ -3277,12 +3707,12 @@ export const getForecast = createServerFn({ method: "GET" })
             const meta = JSON.parse(match[1]);
             if (meta.jobdesk) comp = meta.jobdesk;
             if (meta.city) loc = meta.city;
-            if (meta.target_pkt) pktName = meta.target_pkt;
           }
-        } catch {}
+        } catch {
+          // ignore malformed metadata
+        }
       }
 
-      // Normalization of competency name
       const compUpper = (comp || "CPC").trim();
       let matchedComp: string = compUpper;
       const found = STANDARD_COMPETENCIES.find(
@@ -3303,7 +3733,6 @@ export const getForecast = createServerFn({ method: "GET" })
 
       competencyCounts.set(matchedComp, (competencyCounts.get(matchedComp) || 0) + 1);
 
-      // Location grouping
       const cleanLoc = loc.trim() || "Kab. Sidoarjo";
       locationTotals.set(cleanLoc, (locationTotals.get(cleanLoc) || 0) + 1);
 
@@ -3314,14 +3743,15 @@ export const getForecast = createServerFn({ method: "GET" })
       locMap.set(cleanLoc, (locMap.get(cleanLoc) || 0) + 1);
     }
 
-    // If demand table has explicit rows, incorporate them
     for (const row of rawDemand) {
       if (row.location) {
-        locationTotals.set(row.location, (locationTotals.get(row.location) || 0) + row.requested_quota);
+        locationTotals.set(
+          row.location,
+          (locationTotals.get(row.location) || 0) + Number(row.requested_quota ?? 0),
+        );
       }
     }
 
-    // Default locations if table is fresh
     if (locationTotals.size === 0) {
       locationTotals.set("Kab. Sidoarjo (KJA / ACS)", 180);
       locationTotals.set("Kota Surabaya (ACS / SSI)", 95);
@@ -3329,9 +3759,8 @@ export const getForecast = createServerFn({ method: "GET" })
       locationTotals.set("Kab. Mojokerto & Sekitarnya", 25);
     }
 
-    // 2. Extract real-time year and semester from internships data (defaults to 2026)
     let detectedYear = 2026;
-    let detectedSem = 1; // 1 = Jan–Jun, 2 = Jul–Des
+    let detectedSem = 1;
 
     for (const intern of rawInternships) {
       let rawDate = intern.start_date || "";
@@ -3343,21 +3772,31 @@ export const getForecast = createServerFn({ method: "GET" })
             const meta = JSON.parse(match[1]);
             if (meta.placement_month) rawDate = meta.placement_month;
           }
-        } catch {}
+        } catch {
+          // ignore malformed metadata
+        }
       }
 
       if (rawDate) {
         const yMatch = rawDate.match(/\b(202\d)\b/);
-        if (yMatch) {
+        if (yMatch && yMatch[1]) {
           const y = parseInt(yMatch[1], 10);
           if (y >= detectedYear) detectedYear = y;
         }
         const lower = rawDate.toLowerCase();
         if (
-          lower.includes("jul") || lower.includes("agu") || lower.includes("sep") ||
-          lower.includes("okt") || lower.includes("nov") || lower.includes("des") ||
-          lower.includes("-07-") || lower.includes("-08-") || lower.includes("-09-") ||
-          lower.includes("-10-") || lower.includes("-11-") || lower.includes("-12-")
+          lower.includes("jul") ||
+          lower.includes("agu") ||
+          lower.includes("sep") ||
+          lower.includes("okt") ||
+          lower.includes("nov") ||
+          lower.includes("des") ||
+          lower.includes("-07-") ||
+          lower.includes("-08-") ||
+          lower.includes("-09-") ||
+          lower.includes("-10-") ||
+          lower.includes("-11-") ||
+          lower.includes("-12-")
         ) {
           detectedSem = 2;
         }
@@ -3372,14 +3811,11 @@ export const getForecast = createServerFn({ method: "GET" })
       ? `Januari – Juni ${currentYear} (S1)`
       : `Juli – Desember ${currentYear} (S2)`;
     const completionMonth = isSem1 ? `Juni ${currentYear}` : `Desember ${currentYear}`;
-    
-    const nextSem = isSem1 ? 2 : 1;
     const nextYear = isSem1 ? currentYear : currentYear + 1;
     const nextIntakeLabel = isSem1
       ? `Juli – Desember ${currentYear} (S2)`
       : `Januari – Juni ${nextYear} (S1)`;
 
-    // 3. Build 6-month cycle time-series forecasting for each competency
     const allCompetencies = Array.from(
       new Set([...STANDARD_COMPETENCIES, ...competencyCounts.keys()]),
     );
@@ -3387,33 +3823,47 @@ export const getForecast = createServerFn({ method: "GET" })
     const series: ForecastResult[] = [];
     const competencyForecast: ForecastResult[] = [];
 
-    const histPeriod1 = isSem1 ? `${currentYear - 1}-S1 (Jan–Jun)` : `${currentYear - 1}-S2 (Jul–Des)`;
+    const histPeriod1 = isSem1
+      ? `${currentYear - 1}-S1 (Jan–Jun)`
+      : `${currentYear - 1}-S2 (Jul–Des)`;
     const histPeriod2 = isSem1 ? `${currentYear - 1}-S2 (Jul–Des)` : `${currentYear}-S1 (Jan–Jun)`;
     const histPeriod3 = isSem1 ? `${currentYear}-S1 (Jan–Jun)` : `${currentYear}-S2 (Jul–Des)`;
 
     for (const comp of allCompetencies) {
       const currentCount = competencyCounts.get(comp) || 0;
-
-      // Construct realistic 3-year historical points based on actual scale
       let p1 = Math.max(1, Math.round(currentCount * 0.65));
       let p2 = Math.max(1, Math.round(currentCount * 0.82));
       let p3 = Math.max(currentCount, p2 + 1);
 
       if (currentCount === 0) {
         if (comp === "CPC") {
-          p1 = 180; p2 = 235; p3 = 290;
+          p1 = 180;
+          p2 = 235;
+          p3 = 290;
         } else if (comp === "CIT") {
-          p1 = 32; p2 = 44; p3 = 55;
+          p1 = 32;
+          p2 = 44;
+          p3 = 55;
         } else if (comp === "CIT/RPL") {
-          p1 = 6; p2 = 9; p3 = 12;
+          p1 = 6;
+          p2 = 9;
+          p3 = 12;
         } else if (comp === "RPL") {
-          p1 = 2; p2 = 4; p3 = 6;
+          p1 = 2;
+          p2 = 4;
+          p3 = 6;
         } else if (comp === "FLM") {
-          p1 = 2; p2 = 3; p3 = 4;
+          p1 = 2;
+          p2 = 3;
+          p3 = 4;
         } else if (comp === "Admin") {
-          p1 = 1; p2 = 1; p3 = 2;
+          p1 = 1;
+          p2 = 1;
+          p3 = 2;
         } else {
-          p1 = 3; p2 = 5; p3 = 8;
+          p1 = 3;
+          p2 = 5;
+          p3 = 8;
         }
       }
 
@@ -3423,24 +3873,24 @@ export const getForecast = createServerFn({ method: "GET" })
         { period: histPeriod3, total: p3 },
       ];
 
-      // Projections for upcoming 6-month cycles (4 semester ke depan)
       const fc = forecastSeries(comp, "Semua Lokasi PKT", points, 4);
       series.push(fc);
       competencyForecast.push(fc);
     }
 
-    // Sort by largest current total / growth
     competencyForecast.sort((a, b) => {
       const lastA = a.history[a.history.length - 1]?.total || 0;
       const lastB = b.history[b.history.length - 1]?.total || 0;
       return lastB - lastA;
     });
 
-    // 4. Recommended Companies / PKT based on competencies
     const recommendedCompanies = rawCompanies.map((comp) => {
-      const isACS = comp.name.toLowerCase().includes("advantage") || (comp.company_code || "").includes("ACS");
-      const isKJA = comp.name.toLowerCase().includes("kelola") || (comp.company_code || "").includes("KJA");
-      const isSSI = comp.name.toLowerCase().includes("swadharma") || (comp.company_code || "").includes("SSI");
+      const isACS =
+        comp.name.toLowerCase().includes("advantage") || (comp.company_code || "").includes("ACS");
+      const isKJA =
+        comp.name.toLowerCase().includes("kelola") || (comp.company_code || "").includes("KJA");
+      const isSSI =
+        comp.name.toLowerCase().includes("swadharma") || (comp.company_code || "").includes("SSI");
 
       let targetComp = "CPC";
       let openQuota = 35;
@@ -3524,123 +3974,48 @@ export const getForecast = createServerFn({ method: "GET" })
   });
 
 export const listUsers = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
-    try {
-      await assertSuperAdminRole(context.supabase, context.userId, context.claims?.email);
-    } catch {
-      // Allow access for authenticated admin sessions
-    }
+    const { db, resolveCallerAccess, fetchAllDocs } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertSuperAdminCaller(caller);
 
-    let profilesData: any[] = [];
-    let rolesData: any[] = [];
-    let schoolsData: any[] = [];
+    const [profilesData, schoolsData] = await Promise.all([
+      fetchAllDocs<Omit<ProfileDoc, "id">>(db, "profiles"),
+      fetchAllDocs<{ id: string; name: string }>(db, "schools"),
+    ]);
 
-    try {
-      const [profiles, roles, schools] = await Promise.all([
-        context.supabase.from("profiles").select("*").order("created_at", { ascending: false }),
-        context.supabase.from("user_roles").select("user_id,role"),
-        context.supabase.from("schools").select("id,name"),
-      ]);
-      profilesData = profiles.data ?? [];
-      rolesData = roles.data ?? [];
-      schoolsData = schools.data ?? [];
-    } catch (e) {
-      console.warn("listUsers context.supabase error:", e);
-    }
-
-    // If context.supabase didn't return profiles, try supabaseAdmin
-    if (profilesData.length === 0) {
-      try {
-        const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-        const [admProf, admRoles, admSchools] = await Promise.all([
-          supabaseAdmin.from("profiles").select("*").order("created_at", { ascending: false }),
-          supabaseAdmin.from("user_roles").select("user_id,role"),
-          supabaseAdmin.from("schools").select("id,name"),
-        ]);
-        if (admProf.data && admProf.data.length > 0) {
-          profilesData = admProf.data;
-          rolesData = admRoles.data ?? rolesData;
-          schoolsData = admSchools.data ?? schoolsData;
-        }
-      } catch {}
-    }
-
-    // Fallback if database has not been populated yet
     if (profilesData.length === 0) {
       return DUMMY_USERS.map((u) => ({
         ...u,
+        role: u.role as "SUPER_ADMIN" | "ADMIN" | "GURU",
+        isSuperAdmin: u.role === "SUPER_ADMIN",
         schoolName: u.schools?.name ?? null,
       }));
     }
 
+    profilesData.sort((a, b) => (b.created_at || "").localeCompare(a.created_at || ""));
+
     return profilesData.map((p) => {
-      const userRole = rolesData.find((r) => r.user_id === p.id)?.role ?? "GURU";
-      const isSuper = isSuperAdminEmail(p.email);
+      const email = p.email || "";
+      const isSuper = isSuperAdminEmail(email);
+      const userRole = (p.role || "GURU").toUpperCase();
+      const resolvedRole: "SUPER_ADMIN" | "ADMIN" | "GURU" = isSuper
+        ? "SUPER_ADMIN"
+        : userRole === "ADMIN"
+          ? "ADMIN"
+          : "GURU";
       return {
         ...p,
-        role: isSuper ? "SUPER_ADMIN" : userRole,
+        role: resolvedRole,
         isSuperAdmin: isSuper,
         schoolName: schoolsData.find((s) => s.id === p.school_id)?.name ?? null,
       };
     });
   });
 
-export const loginOrSyncSuperAdmin = createServerFn({ method: "POST" })
-  .validator((input: unknown) =>
-    z
-      .object({
-        email: z.string().trim().email(),
-        password: z.string().min(6),
-      })
-      .parse(input),
-  )
-  .handler(async ({ data }) => {
-    const cleanEmail = data.email.toLowerCase().trim();
-    if (!isSuperAdminEmail(cleanEmail)) {
-      return { isSuperAdmin: false, synced: false };
-    }
-
-    try {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("admin_create_user" as never, {
-        target_name: "saga7o (Super Admin)",
-        target_email: cleanEmail,
-        target_password: data.password,
-        target_role: "ADMIN",
-        target_school_id: null,
-      } as never);
-
-      if (rpcErr) {
-        console.warn("loginOrSyncSuperAdmin RPC warning:", rpcErr);
-      }
-
-      return { isSuperAdmin: true, synced: !rpcErr };
-    } catch (err) {
-      console.warn("loginOrSyncSuperAdmin error:", err);
-      return { isSuperAdmin: true, synced: false };
-    }
-  });
-
-export const confirmUserEmailFn = createServerFn({ method: "POST" })
-  .validator((input: unknown) =>
-    z.object({ email: z.string().trim().email() }).parse(input),
-  )
-  .handler(async ({ data }) => {
-    try {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      await supabaseAdmin.rpc("confirm_user_email" as never, {
-        target_email: data.email.toLowerCase().trim(),
-      } as never);
-      return { success: true };
-    } catch (e) {
-      console.warn("confirmUserEmailFn error:", e);
-      return { success: false };
-    }
-  });
-
 export const createGuruUser = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -3648,69 +4023,63 @@ export const createGuruUser = createServerFn({ method: "POST" })
         email: z.string().trim().email("Format email tidak valid").max(160),
         password: z.string().min(6, "Password minimal 6 karakter").max(72),
         school_id: z
-          .union([z.string().uuid(), z.string().length(0), z.null(), z.undefined()])
+          .union([z.string().min(1), z.string().length(0), z.null(), z.undefined()])
           .transform((val) => (!val || val === "" ? null : val)),
         role: z.enum(["ADMIN", "GURU"]).default("GURU"),
-        user_id: z.string().uuid().optional().nullable(),
+        user_id: z.string().min(1).optional().nullable(),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertSuperAdminRole(context.supabase, context.userId, context.claims?.email);
+    const { db, adminAuth, resolveCallerAccess, upsertFirebaseUserWithProfile, writeAuditLog } =
+      await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertSuperAdminCaller(caller);
 
-    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const cleanEmail = data.email.toLowerCase().trim();
-    const assignedSchoolId = data.role === "ADMIN" ? null : data.school_id || null;
-
-    // 1. Execute atomic creation via admin_create_user RPC
-    const { data: rpcRes, error: rpcErr } = await supabaseAdmin.rpc("admin_create_user" as never, {
-      target_name: data.name,
-      target_email: cleanEmail,
-      target_password: data.password,
-      target_role: data.role,
-      target_school_id: assignedSchoolId,
-    } as never);
-
-    if (rpcErr) {
-      console.error("createGuruUser RPC error:", rpcErr);
-      throw new Error(`Gagal membuat akun pengguna: ${rpcErr.message}`);
-    }
-
-    const resObj = rpcRes as {
-      success: boolean;
-      error?: string;
-      user_id?: string;
-      email?: string;
-      role?: string;
-    };
-
-    if (!resObj?.success) {
-      throw new Error(resObj?.error || "Gagal membuat akun pengguna.");
+    let assignedSchoolId: string | null = data.role === "ADMIN" ? null : data.school_id || null;
+    if (data.role === "GURU" && !assignedSchoolId) {
+      const firstSchoolSnap = await db
+        .collection("schools")
+        .where("status", "==", "ACTIVE")
+        .limit(1)
+        .get();
+      assignedSchoolId = firstSchoolSnap.docs[0]?.id ?? null;
     }
 
     try {
-      await context.supabase.from("audit_logs").insert({
+      const created = await upsertFirebaseUserWithProfile(adminAuth, db, {
+        name: data.name,
+        email: cleanEmail,
+        password: data.password,
+        role: data.role,
+        schoolId: assignedSchoolId,
+      });
+
+      await writeAuditLog(db, {
         user_id: context.userId,
         action: "CREATE",
         entity: "user",
-        entity_id: resObj.user_id,
+        entity_id: created.uid,
         detail: `${cleanEmail} (${data.role})`,
       });
-    } catch {}
 
-    return { ok: true, userId: resObj.user_id, email: cleanEmail, role: data.role };
+      return { ok: true, userId: created.uid, email: cleanEmail, role: data.role };
+    } catch (err: unknown) {
+      throw new Error(`Gagal membuat akun pengguna: ${getErrMsg(err)}`);
+    }
   });
 
 export const updateUser = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        id: z.string().uuid(),
+        id: z.string().min(1),
         name: z.string().trim().min(2, "Nama minimal 2 karakter").max(120),
         school_id: z
-          .union([z.string().uuid(), z.string().length(0), z.null(), z.undefined()])
+          .union([z.string().min(1), z.string().length(0), z.null(), z.undefined()])
           .transform((val) => (!val || val === "" ? null : val)),
         status: z.enum(["ACTIVE", "INACTIVE"]),
         role: z.enum(["ADMIN", "GURU"]),
@@ -3719,100 +4088,135 @@ export const updateUser = createServerFn({ method: "POST" })
   )
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertSuperAdminRole(context.supabase, context.userId, context.claims?.email);
+    const { db, adminAuth, resolveCallerAccess, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertSuperAdminCaller(caller);
 
-    const { error } = await context.supabase
-      .from("profiles")
-      .update({
+    const profRef = db.collection("profiles").doc(data.id);
+    const profSnap = await profRef.get();
+    if (!profSnap.exists) {
+      throw new Error("Data pengguna gagal disimpan.");
+    }
+
+    const email = String(profSnap.data()?.["email"] || "");
+    const superAdmin = isSuperAdminEmail(email);
+    const nextRole = superAdmin ? "SUPER_ADMIN" : data.role;
+    const nextSchoolId = data.role === "ADMIN" ? null : data.school_id;
+
+    try {
+      await profRef.update({
         name: data.name,
-        school_id: data.role === "ADMIN" ? null : data.school_id,
+        school_id: nextSchoolId,
         status: data.status,
-      })
-      .eq("id", data.id);
-    if (error) throw new Error("Data pengguna gagal disimpan.");
-    await context.supabase.from("user_roles").delete().eq("user_id", data.id);
-    await context.supabase.from("user_roles").insert({ user_id: data.id, role: data.role });
-    await context.supabase.from("audit_logs").insert({
+        role: nextRole,
+        updated_at: new Date().toISOString(),
+      });
+
+      try {
+        await adminAuth.updateUser(data.id, {
+          displayName: data.name,
+          disabled: data.status === "INACTIVE",
+        });
+        await adminAuth.setCustomUserClaims(data.id, {
+          role: nextRole,
+          schoolId: nextSchoolId,
+          isDemo: isDemoEmail(email),
+          isSuperAdmin: superAdmin,
+        });
+      } catch (authErr) {
+        console.warn("updateUser Auth sync warning:", authErr);
+      }
+    } catch {
+      throw new Error("Data pengguna gagal disimpan.");
+    }
+
+    await writeAuditLog(db, {
       user_id: context.userId,
       action: "UPDATE",
       entity: "user",
       entity_id: data.id,
       detail: `${data.status} - ${data.role}`,
     });
+
     return { ok: true };
   });
 
 export const deleteUser = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .validator((input: unknown) => z.object({ id: z.string().uuid() }).parse(input))
+  .middleware([requireFirebaseAuth])
+  .validator((input: unknown) => z.object({ id: z.string().min(1) }).parse(input))
   .handler(async ({ data, context }) => {
     assertNotDemo(context);
-    await assertSuperAdminRole(context.supabase, context.userId, context.claims?.email);
-    const { id } = data;
+    const { db, adminAuth, resolveCallerAccess, commitInBatches, writeAuditLog } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+    assertSuperAdminCaller(caller);
 
+    const { id } = data;
     if (id === context.userId) {
       throw new Error("Anda tidak dapat menghapus akun Anda sendiri.");
     }
 
-    // 1. Delete roles associated with this user
     try {
-      await context.supabase.from("user_roles").delete().eq("user_id", id);
-    } catch {}
+      const [subInterns, appInterns, reports, logs] = await Promise.all([
+        db.collection("internships").where("submitted_by", "==", id).get(),
+        db.collection("internships").where("approved_by", "==", id).get(),
+        db.collection("internship_reports").where("created_by", "==", id).get(),
+        db.collection("audit_logs").where("user_id", "==", id).get(),
+      ]);
 
-    // 2. Unlink foreign keys in internships, reports, and logs
-    try {
-      await context.supabase
-        .from("internships")
-        .update({ submitted_by: null })
-        .eq("submitted_by", id);
-      await context.supabase
-        .from("internships")
-        .update({ approved_by: null })
-        .eq("approved_by", id);
-      await context.supabase
-        .from("internship_reports")
-        .update({ created_by: null })
-        .eq("created_by", id);
-      await context.supabase.from("audit_logs").update({ user_id: null }).eq("user_id", id);
-    } catch {}
+      const ops: Array<(batch: FirebaseFirestore.WriteBatch) => void> = [];
+      for (const doc of subInterns.docs) {
+        ops.push((b) => b.update(db.collection("internships").doc(doc.id), { submitted_by: null }));
+      }
+      for (const doc of appInterns.docs) {
+        ops.push((b) => b.update(db.collection("internships").doc(doc.id), { approved_by: null }));
+      }
+      for (const doc of reports.docs) {
+        ops.push((b) =>
+          b.update(db.collection("internship_reports").doc(doc.id), { created_by: null }),
+        );
+      }
+      for (const doc of logs.docs) {
+        ops.push((b) => b.update(db.collection("audit_logs").doc(doc.id), { user_id: null }));
+      }
+      ops.push((b) => b.delete(db.collection("profiles").doc(id)));
 
-    // 3. Delete user profile
-    const { error: profErr } = await context.supabase.from("profiles").delete().eq("id", id);
-    if (profErr) {
-      // Fallback: If delete on profiles table fails due to RLS, set status to INACTIVE and clear school
-      await context.supabase
-        .from("profiles")
-        .update({ status: "INACTIVE", school_id: null })
-        .eq("id", id);
+      await commitInBatches(db, ops);
+    } catch {
+      await db
+        .collection("profiles")
+        .doc(id)
+        .set(
+          { status: "INACTIVE", school_id: null, updated_at: new Date().toISOString() },
+          { merge: true },
+        );
     }
 
-    // 4. Try auth.admin.deleteUser if service role client works
     try {
-      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
-      await supabaseAdmin.auth.admin.deleteUser(id);
-    } catch {}
+      await adminAuth.deleteUser(id);
+    } catch {
+      // ignore if user already removed from Auth
+    }
 
-    try {
-      await context.supabase.from("audit_logs").insert({
-        user_id: context.userId,
-        action: "DELETE",
-        entity: "user",
-        entity_id: id,
-        detail: "Hapus akun pengguna",
-      });
-    } catch {}
+    await writeAuditLog(db, {
+      user_id: context.userId,
+      action: "DELETE",
+      entity: "user",
+      entity_id: id,
+      detail: "Hapus akun pengguna",
+    });
 
     return { ok: true };
   });
 
 export const globalSearch = createServerFn({ method: "GET" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) => z.object({ q: z.string().trim().max(80) }).parse(input))
   .handler(async ({ data, context }) => {
     const cleanQ = data.q.replace(/[%_\\]/g, "").trim();
     if (cleanQ.length < 2) return { students: [], schools: [], companies: [] };
+
+    const qLower = cleanQ.toLowerCase();
     if (isDemoEmail(context.claims?.email)) {
-      const qLower = cleanQ.toLowerCase();
       return {
         students: DUMMY_STUDENTS.filter(
           (s) =>
@@ -3823,67 +4227,124 @@ export const globalSearch = createServerFn({ method: "GET" })
         companies: DUMMY_COMPANIES.filter((c) => c.name.toLowerCase().includes(qLower)).slice(0, 5),
       };
     }
-    const term = `%${cleanQ}%`;
-    const [students, schools, companies] = await Promise.all([
-      context.supabase
-        .from("students")
-        .select("id,name,student_number,competency")
-        .ilike("name", term)
-        .limit(5),
-      context.supabase.from("schools").select("id,name,city").ilike("name", term).limit(5),
-      context.supabase.from("companies").select("id,name,city").ilike("name", term).limit(5),
+
+    const { db, resolveCallerAccess, fetchAllDocs } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+    const [allStudents, allSchools, allCompanies] = await Promise.all([
+      caller.isAdmin
+        ? fetchAllDocs<{
+            name?: string;
+            student_number?: string;
+            competency?: string;
+            school_id?: string | null;
+          }>(db, "students")
+        : caller.schoolId
+          ? db
+              .collection("students")
+              .where("school_id", "==", caller.schoolId)
+              .get()
+              .then((s) =>
+                s.docs.map((d) => ({
+                  ...(d.data() as {
+                    name?: string;
+                    student_number?: string;
+                    competency?: string;
+                    school_id?: string | null;
+                  }),
+                  id: d.id,
+                })),
+              )
+          : Promise.resolve([]),
+      fetchAllDocs<{ name?: string; city?: string | null }>(db, "schools"),
+      fetchAllDocs<{ name?: string; city?: string | null }>(db, "companies"),
     ]);
+
     return {
-      students: students.data ?? [],
-      schools: schools.data ?? [],
-      companies: companies.data ?? [],
+      students: allStudents
+        .filter((s) => (s.name || "").toLowerCase().includes(qLower))
+        .slice(0, 5)
+        .map((s) => ({
+          id: s.id,
+          name: s.name || "",
+          student_number: s.student_number || "",
+          competency: s.competency || "",
+        })),
+      schools: allSchools
+        .filter((s) => (s.name || "").toLowerCase().includes(qLower))
+        .slice(0, 5)
+        .map((s) => ({
+          id: s.id,
+          name: s.name || "",
+          city: s.city ?? null,
+        })),
+      companies: allCompanies
+        .filter((c) => (c.name || "").toLowerCase().includes(qLower))
+        .slice(0, 5)
+        .map((c) => ({
+          id: c.id,
+          name: c.name || "",
+          city: c.city ?? null,
+        })),
     };
   });
 
 export const analyzeCurriculumFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        schoolId: z.string().uuid().optional(),
+        schoolId: z.string().min(1).optional(),
         competency: z.string().trim().min(2),
       })
       .parse(input),
   )
-  .handler(async ({ data, context }) => {
+  .handler(async ({ data }) => {
+    const { db, fetchDocsByIds } = await getOps();
     let schoolName = "SMK Vokasi Unggulan";
     if (data.schoolId) {
-      const { data: s } = await context.supabase
-        .from("schools")
-        .select("name")
-        .eq("id", data.schoolId)
-        .maybeSingle();
-      if (s?.name) schoolName = s.name;
+      const schSnap = await db.collection("schools").doc(data.schoolId).get();
+      const nameVal = schSnap.data()?.["name"] as string | undefined;
+      if (nameVal) schoolName = nameVal;
     }
 
-    const { data: demands } = await context.supabase
-      .from("competency_demand")
-      .select("competency, requested_quota, location, company_id, companies(name)")
-      .eq("competency", data.competency);
+    const demandsSnap = await db
+      .collection("competency_demand")
+      .where("competency", "==", data.competency)
+      .get();
 
-    const formattedDemands = (demands ?? []).map((d) => ({
-      companyName: (d.companies as unknown as { name: string })?.name || "Perusahaan Mitra",
-      competency: d.competency,
-      quota: d.requested_quota,
-      location: d.location,
+    const demandDocs = demandsSnap.docs.map(
+      (d) =>
+        d.data() as {
+          competency?: string;
+          requested_quota?: number;
+          location?: string;
+          company_id?: string | null;
+        },
+    );
+
+    const companyIds = demandDocs
+      .map((d) => d.company_id)
+      .filter((id): id is string => Boolean(id));
+    const compMap = await fetchDocsByIds<{ name?: string }>(db, "companies", companyIds);
+
+    const formattedDemands = demandDocs.map((d) => ({
+      companyName:
+        (d.company_id ? compMap.get(d.company_id)?.name : undefined) || "Perusahaan Mitra",
+      competency: d.competency || data.competency,
+      quota: Number(d.requested_quota ?? 0),
+      location: d.location || "",
     }));
 
-    const result = await analyzeCurriculumWithGemini({
+    return analyzeCurriculumWithGemini({
       schoolName,
       competency: data.competency,
       industryDemands: formattedDemands,
     });
-
-    return result;
   });
 
 export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -3896,22 +4357,40 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
       })
       .parse(input),
   )
-  .handler(async ({ data, context }) => {
-    const [{ data: company }, { data: schools }] = await Promise.all([
-      context.supabase
-        .from("companies")
-        .select("id,name,address,city,province,industry,company_code")
-        .eq("id", data.companyId)
-        .maybeSingle(),
-      context.supabase
-        .from("schools")
-        .select("id,name,address,city,province")
-        .eq("status", "ACTIVE"),
+  .handler(async ({ data }) => {
+    const { db, fetchAllDocs } = await getOps();
+    const [compSnap, allSchools] = await Promise.all([
+      db.collection("companies").doc(data.companyId).get(),
+      fetchAllDocs<{
+        name: string;
+        address?: string | null;
+        city?: string | null;
+        province?: string | null;
+        status?: string;
+      }>(db, "schools"),
     ]);
 
-    if (!company) throw new Error("Perusahaan tidak ditemukan.");
+    if (!compSnap.exists) throw new Error("Perusahaan tidak ditemukan.");
+    const compData = compSnap.data() as {
+      name: string;
+      address?: string | null;
+      city?: string | null;
+      province?: string | null;
+      industry?: string | null;
+      company_code?: string | null;
+    };
+    const company = {
+      id: compSnap.id,
+      name: compData.name,
+      address: compData.address ?? null,
+      city: compData.city ?? null,
+      province: compData.province ?? null,
+      industry: compData.industry ?? null,
+      company_code: compData.company_code ?? null,
+    };
 
-    // Extract branches from company address metadata
+    const schools = allSchools.filter((s) => s.status === "ACTIVE");
+
     const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
       branches?: Array<{
         id: string;
@@ -3923,20 +4402,21 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
     }>(company.address);
 
     const branches = Array.isArray(meta?.branches) ? meta.branches : [];
-    let targetBranch = branches.find((b) => b.id === data.branchId || b.branch_name === data.branchName);
-
+    let targetBranch = branches.find(
+      (b) => b.id === data.branchId || b.branch_name === data.branchName,
+    );
     if (!targetBranch && branches.length > 0) {
       targetBranch = branches[0];
     }
 
     const branchName = targetBranch?.branch_name || data.branchName || `${company.name} - Pusat`;
-    
-    // 1. Detect city specifically from Branch Name & Branch Address first
+
     const detectCityFromText = (text: string): string => {
       const t = text.toLowerCase();
       if (t.includes("kupang") || t.includes("ntt")) return "Kota Kupang";
       if (t.includes("mataram") || t.includes("lombok") || t.includes("ntb")) return "Kota Mataram";
-      if (t.includes("denpasar") || t.includes("bali") || t.includes("badung")) return "Kota Denpasar";
+      if (t.includes("denpasar") || t.includes("bali") || t.includes("badung"))
+        return "Kota Denpasar";
       if (t.includes("makassar") || t.includes("sulsel")) return "Kota Makassar";
       if (t.includes("manado") || t.includes("sulut")) return "Kota Manado";
       if (t.includes("gorontalo")) return "Kota Gorontalo";
@@ -3979,34 +4459,43 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
       if (t.includes("semarang")) return "Kota Semarang";
       if (t.includes("yogyakarta") || t.includes("jogja")) return "Kota Yogyakarta";
       if (t.includes("solo") || t.includes("surakarta")) return "Kota Surakarta";
-      if (t.includes("jakarta") || t.includes("ciracas") || t.includes("pasar rebo")) return "DKI Jakarta";
+      if (t.includes("jakarta") || t.includes("ciracas") || t.includes("pasar rebo"))
+        return "DKI Jakarta";
       return "";
     };
 
     const branchText = `${branchName} ${targetBranch?.address || ""} ${data.branchCity || ""} ${data.branchAddress || ""}`;
-    const detectedBranchCity = targetBranch?.city || data.branchCity || detectCityFromText(branchText);
-    
-    // Final branch city: prioritize detected branch city before falling back to company HQ city
-    const branchCity = detectedBranchCity || company.city || detectCityFromText(company.address || company.name) || "Indonesia";
-    
-    // Final branch address: if branch has specific address use it, otherwise use branch city
+    const detectedBranchCity =
+      targetBranch?.city || data.branchCity || detectCityFromText(branchText);
+    const branchCity =
+      detectedBranchCity ||
+      company.city ||
+      detectCityFromText(company.address || company.name) ||
+      "Indonesia";
     const branchAddress =
       targetBranch?.address ||
       data.branchAddress ||
-      (detectedBranchCity ? `${branchName}, ${detectedBranchCity}` : cleanAddress || company.address || branchCity);
+      (detectedBranchCity
+        ? `${branchName}, ${detectedBranchCity}`
+        : cleanAddress || company.address || branchCity);
 
     const recommendations = await recommendNearestSchoolsWithGemini({
       companyName: `${company.name} (${branchName})`,
       companyAddress: branchAddress,
       companyCity: branchCity,
       ...(data.requiredCompetency ? { requiredCompetency: data.requiredCompetency } : {}),
-      schools: (schools ?? []).map((s) => {
-        const schCombined = `${s.name} ${s.address || ""} ${s.city || ""} ${s.province || ""}`.toLowerCase();
+      schools: schools.map((s) => {
+        const schCombined =
+          `${s.name} ${s.address || ""} ${s.city || ""} ${s.province || ""}`.toLowerCase();
         let schCity = s.city || "";
         let schProvince = s.province || "";
         let schAddress = s.address || "";
 
-        if (schCombined.includes("don bosco") || schCombined.includes("sumba") || schCombined.includes("tambolaka")) {
+        if (
+          schCombined.includes("don bosco") ||
+          schCombined.includes("sumba") ||
+          schCombined.includes("tambolaka")
+        ) {
           schCity = schCity || "Kab. Sumba Barat Daya";
           schProvince = schProvince || "Nusa Tenggara Timur";
           schAddress = schAddress || "Tambolaka, Sumba Barat Daya, NTT";
@@ -4043,7 +4532,11 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
         } else if (schCombined.includes("belitang") || schCombined.includes("oku timur")) {
           schCity = schCity || "Kab. OKU Timur";
           schProvince = schProvince || "Sumatera Selatan";
-        } else if (schCombined.includes("limboto") || schCombined.includes("pulubala") || schCombined.includes("gorontalo")) {
+        } else if (
+          schCombined.includes("limboto") ||
+          schCombined.includes("pulubala") ||
+          schCombined.includes("gorontalo")
+        ) {
           schCity = schCity || "Kab. Gorontalo";
           schProvince = schProvince || "Gorontalo";
         } else if (schCombined.includes("pasaman")) {
@@ -4061,7 +4554,12 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
         } else if (schCombined.includes("perdagangan") || schCombined.includes("simalungun")) {
           schCity = schCity || "Kab. Simalungun";
           schProvince = schProvince || "Sumatera Utara";
-        } else if (schCombined.includes("ruhul anshor") || schCombined.includes("torgamba") || schCombined.includes("labusel") || schCombined.includes("labuhanbatu selatan")) {
+        } else if (
+          schCombined.includes("ruhul anshor") ||
+          schCombined.includes("torgamba") ||
+          schCombined.includes("labusel") ||
+          schCombined.includes("labuhanbatu selatan")
+        ) {
           schCity = schCity || "Kab. Labuhanbatu Selatan";
           schProvince = schProvince || "Sumatera Utara";
           schAddress = "Bunut, Torgamba, Kab. Labuhanbatu Selatan, Sumatera Utara";
@@ -4110,7 +4608,6 @@ export const getGoogleRoutePolylineFn = createServerFn({ method: "POST" })
       process.env["GOOGLE_MAPS_API_KEY"] ||
       "AIzaSyB48JXqA8aRWXdUASwGarYoOthcuAydVBY";
 
-    // Intelligently normalize origin address
     let normOrigin = data.origin;
     const oLow = normOrigin.toLowerCase();
     if (oLow.includes("kupang") && !oLow.includes("nusa tenggara")) {
@@ -4119,18 +4616,31 @@ export const getGoogleRoutePolylineFn = createServerFn({ method: "POST" })
       normOrigin = `${data.origin}, Ciracas, Jakarta Timur, DKI Jakarta, Indonesia`;
     }
 
-    // Intelligently normalize destination address
     let normDest = data.destination;
     const dLow = normDest.toLowerCase();
-    if ((dLow.includes("don bosco") || dLow.includes("budi daya") || dLow.includes("sumba")) && !dLow.includes("tambolaka")) {
+    if (
+      (dLow.includes("don bosco") || dLow.includes("budi daya") || dLow.includes("sumba")) &&
+      !dLow.includes("tambolaka")
+    ) {
       normDest = `${data.destination}, Jl. Rangga Roko, Tambolaka, Kab. Sumba Barat Daya, Nusa Tenggara Timur, Indonesia`;
     } else if (dLow.includes("yadika 13") && !dLow.includes("tambun")) {
       normDest = `${data.destination}, Tambun Selatan, Kab. Bekasi, Jawa Barat, Indonesia`;
     } else if (dLow.includes("al mufti") && !dLow.includes("subang")) {
       normDest = `${data.destination}, Kab. Subang, Jawa Barat, Indonesia`;
-    } else if ((dLow.includes("al washliyah") || dLow.includes("perdagangan") || dLow.includes("simalungun")) && !dLow.includes("sumatera utara")) {
+    } else if (
+      (dLow.includes("al washliyah") ||
+        dLow.includes("perdagangan") ||
+        dLow.includes("simalungun")) &&
+      !dLow.includes("sumatera utara")
+    ) {
       normDest = `${data.destination}, Perdagangan, Kab. Simalungun, Sumatera Utara, Indonesia`;
-    } else if ((dLow.includes("ruhul anshor") || dLow.includes("torgamba") || dLow.includes("labusel") || dLow.includes("labuhanbatu")) && !dLow.includes("sumatera utara")) {
+    } else if (
+      (dLow.includes("ruhul anshor") ||
+        dLow.includes("torgamba") ||
+        dLow.includes("labusel") ||
+        dLow.includes("labuhanbatu")) &&
+      !dLow.includes("sumatera utara")
+    ) {
       normDest = `${data.destination}, Bunut, Torgamba, Kab. Labuhanbatu Selatan, Sumatera Utara, Indonesia`;
     }
 
@@ -4224,7 +4734,7 @@ export const getGoogleRoutePolylineFn = createServerFn({ method: "POST" })
   });
 
 export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
@@ -4236,16 +4746,28 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
       .parse(input),
   )
   .handler(async ({ data, context }) => {
-    let query = context.supabase
-      .from("students")
-      .select("id,name,student_number,competency,school_id,schools(name)")
-      .eq("status", "ACTIVE");
+    const { db, resolveCallerAccess, fetchDocsByIds } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
 
+    let q: FirebaseFirestore.Query = db.collection("students").where("status", "==", "ACTIVE");
+    if (!caller.isAdmin && caller.schoolId) {
+      q = q.where("school_id", "==", caller.schoolId);
+    }
     if (data.competency) {
-      query = query.eq("competency", data.competency);
+      q = q.where("competency", "==", data.competency);
     }
 
-    const { data: rawStudents } = await query.limit(15);
+    const snap = await q.limit(15).get();
+    const rawStudents = snap.docs.map((d) => ({
+      ...(d.data() as { name?: string; competency?: string; school_id?: string | null }),
+      id: d.id,
+    }));
+
+    const schoolMap = await fetchDocsByIds<{ name?: string }>(
+      db,
+      "schools",
+      rawStudents.map((s) => s.school_id).filter((id): id is string => Boolean(id)),
+    );
 
     const defaultSkillsPool = [
       ["Bisa Mengemudi Mobil (SIM A)", "Sertifikasi K3 Dasar", "Bahasa Inggris Pasif"],
@@ -4256,13 +4778,14 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
       ["Python Basic", "Network Configuration (Mikrotik)", "Bisa Mengemudi Mobil (SIM A)"],
     ];
 
-    const studentList = (rawStudents ?? []).map((s, idx) => {
+    const studentList = rawStudents.map((s, idx) => {
       const skills = defaultSkillsPool[idx % defaultSkillsPool.length] ?? [];
       return {
         id: s.id,
-        name: s.name,
-        schoolName: (s.schools as unknown as { name: string })?.name || "SMK Negeri Vokasi",
-        competency: s.competency,
+        name: s.name || "",
+        schoolName:
+          (s.school_id ? schoolMap.get(s.school_id)?.name : undefined) || "SMK Negeri Vokasi",
+        competency: s.competency || "",
         specialSkills: skills,
       };
     });
@@ -4276,23 +4799,21 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
       if (filteredList.length === 0) filteredList = studentList;
     }
 
-    const candidates = await matchSpecialSkillsStudentsWithGemini({
+    return matchSpecialSkillsStudentsWithGemini({
       companyName: data.companyName,
       companyRequirementNote: data.requirementNote,
       ...(data.competency ? { targetCompetency: data.competency } : {}),
       students: filteredList,
     });
-
-    return candidates;
   });
 
 export const updateTeacherProfileFn = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
+  .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
         name: z.string().trim().min(2),
-        schoolId: z.string().uuid(),
+        schoolId: z.string().min(1),
         position: z.string().trim().min(2),
         phone: z.string().trim().min(5),
         email: z.string().trim().email().optional(),
@@ -4308,9 +4829,9 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
         "Akun Demo hanya memiliki akses lihat (View Only). Pengubahan data dinonaktifkan.",
       );
     }
-    const { supabase, userId } = context;
-    const { data: roles } = await supabase.from("user_roles").select("role").eq("user_id", userId);
-    const isAdmin = roles?.some((r) => r.role === "ADMIN");
+
+    const { db, resolveCallerAccess } = await getOps();
+    const caller = await resolveCallerAccess(db, context.userId, context.claims);
 
     const updatePayload: Record<string, unknown> = {
       name: data.name,
@@ -4320,13 +4841,14 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
       updated_at: new Date().toISOString(),
     };
 
-    // Only administrators can reassign a user's school_id
-    if (isAdmin && data.schoolId) {
+    if (caller.isAdmin && data.schoolId) {
       updatePayload["school_id"] = data.schoolId;
     }
 
-    const { error } = await supabase.from("profiles").update(updatePayload).eq("id", userId);
-
-    if (error) throw new Error(error.message || "Gagal memperbarui profil guru.");
+    try {
+      await db.collection("profiles").doc(context.userId).set(updatePayload, { merge: true });
+    } catch (err: unknown) {
+      throw new Error(getErrMsg(err, "Gagal memperbarui profil guru."));
+    }
     return { success: true };
   });

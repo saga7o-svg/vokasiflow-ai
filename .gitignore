@@ -45,3 +45,10 @@ skills-lock.json
 /blob-report/
 /playwright/.cache/
 /playwright/.auth/
+
+# Firebase & Migration Secrets/Exports
+scratch/supabase-export/
+*service-account*.json
+firebase-debug.log
+firestore-debug.log
+ui-debug.log

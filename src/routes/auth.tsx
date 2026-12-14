@@ -16,13 +16,14 @@ import {
   UserPlus,
   LogIn,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
 import {
-  listPublicSchools,
-  registerTeacherAccount,
-  confirmUserEmailFn,
-  loginOrSyncSuperAdmin,
-} from "@/lib/api.functions";
+  GoogleAuthProvider,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithPopup,
+} from "firebase/auth";
+import { getFirebaseAuth } from "@/integrations/firebase/client";
+import { listPublicSchools, registerTeacherAccount } from "@/lib/api.functions";
 import { DUMMY_SCHOOLS } from "@/lib/demo-data";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -51,13 +52,40 @@ export const Route = createFileRoute("/auth")({
 // Feature Flag: Ubah ke `true` jika ke depannya ingin mengaktifkan kembali tombol masuk/daftar via Akun Google
 const ENABLE_GOOGLE_AUTH = false;
 
+function mapFirebaseAuthError(err: unknown): string {
+  const code = (err as { code?: string })?.code || "";
+  if (
+    code === "auth/invalid-credential" ||
+    code === "auth/wrong-password" ||
+    code === "auth/user-not-found"
+  ) {
+    return "Email atau password salah. Jika Anda pengguna lama hasil migrasi, klik 'Lupa password? Kirim tautan reset'.";
+  }
+  if (code === "auth/invalid-email") {
+    return "Format alamat email tidak valid.";
+  }
+  if (code === "auth/user-disabled") {
+    return "Akun Anda dinonaktifkan. Hubungi Administrator.";
+  }
+  if (code === "auth/too-many-requests") {
+    return "Terlalu banyak percobaan gagal. Silakan tunggu beberapa saat sebelum mencoba lagi.";
+  }
+  if (code === "auth/popup-closed-by-user") {
+    return "Jendela login Google ditutup sebelum selesai.";
+  }
+  if (code === "auth/network-request-failed") {
+    return "Koneksi jaringan gagal. Periksa internet Anda dan coba lagi.";
+  }
+  return (
+    (err as { message?: string })?.message || "Terjadi kesalahan autentikasi. Silakan coba lagi."
+  );
+}
+
 function AuthPage() {
   const searchParams = Route.useSearch();
   const navigate = useNavigate();
   const fetchPublicSchools = useServerFn(listPublicSchools);
   const registerTeacherFn = useServerFn(registerTeacherAccount);
-  const confirmEmailServerFn = useServerFn(confirmUserEmailFn);
-  const loginOrSyncSuperAdminFn = useServerFn(loginOrSyncSuperAdmin);
 
   const [authMode, setAuthMode] = useState<"login" | "register">(
     searchParams["mode"] === "register" ? "register" : "login",
@@ -107,144 +135,31 @@ function AuthPage() {
 
     setLoading(true);
     try {
-      // 1. Attempt standard signInWithPassword
-      let { error: signInError } = await supabase.auth.signInWithPassword({
-        email: emailVal,
-        password: passVal,
-      });
-
-      // 2. If email is not confirmed yet (e.g. accounts created by Super Admin), auto confirm and retry immediately!
-      if (
-        signInError &&
-        (signInError.message?.toLowerCase().includes("email not confirmed") ||
-          signInError.message?.toLowerCase().includes("not confirmed"))
-      ) {
-        try {
-          await supabase.rpc("confirm_user_email" as never, { target_email: emailVal } as never);
-          await confirmEmailServerFn({ data: { email: emailVal } });
-          const retryConfirm = await supabase.auth.signInWithPassword({
-            email: emailVal,
-            password: passVal,
-          });
-          if (!retryConfirm.error) {
-            signInError = null;
-          }
-        } catch (e) {
-          console.warn("Auto confirm error:", e);
-        }
-      }
-
-      // 3. Fallback auto-sync for Super Admin / Admin accounts if credentials mismatch
-      if (
-        signInError &&
-        (signInError.message?.toLowerCase().includes("invalid login credentials") ||
-          signInError.message?.toLowerCase().includes("user not found"))
-      ) {
-        try {
-          const syncRes = await loginOrSyncSuperAdminFn({
-            data: { email: emailVal, password: passVal },
-          });
-          if (syncRes?.synced) {
-            const retrySync = await supabase.auth.signInWithPassword({
-              email: emailVal,
-              password: passVal,
-            });
-            if (!retrySync.error) {
-              signInError = null;
-            }
-          }
-        } catch (syncEx) {
-          console.warn("loginOrSyncSuperAdmin exception:", syncEx);
-        }
-
-        if (signInError) {
-          let displayName =
-            emailVal === "saga7o@example.com"
-              ? "saga7o (Super Admin)"
-              : emailVal === "admin@example.com"
-                ? "Admin Pusat"
-                : "Pengguna VokasiFlow";
-
-          try {
-            const { data: existingProf } = await supabase
-              .from("profiles")
-              .select("name")
-              .eq("email", emailVal)
-              .maybeSingle();
-            if (existingProf?.name) {
-              displayName = existingProf.name;
-            }
-          } catch {}
-
-          try {
-            await supabase.auth.signUp({
-              email: emailVal,
-              password: passVal,
-              options: {
-                data: { name: displayName },
-              },
-            });
-
-            // Confirm immediately
-            try {
-              await supabase.rpc("confirm_user_email" as never, { target_email: emailVal } as never);
-              await confirmEmailServerFn({ data: { email: emailVal } });
-            } catch {}
-
-            const retry = await supabase.auth.signInWithPassword({
-              email: emailVal,
-              password: passVal,
-            });
-            if (!retry.error) {
-              signInError = null;
-            }
-          } catch {
-            // ignore signup fallback error
-          }
-        }
-      }
-
-      if (signInError) {
-        if (
-          signInError.message?.toLowerCase().includes("email not confirmed") ||
-          signInError.message?.toLowerCase().includes("not confirmed")
-        ) {
-          try {
-            await supabase.auth.resend({
-              type: "signup",
-              email: emailVal,
-            });
-            toast.info(`Tautan verifikasi telah dikirim ke ${emailVal}.`);
-          } catch {}
-
-          setError(
-            `Email akun (${emailVal}) belum diverifikasi. Tautan konfirmasi telah dikirim ke email Anda (cek kotak Masuk atau Spam). Silakan klik tautan verifikasi tersebut untuk mengaktifkan akun.`,
-          );
-        } else {
-          setError(signInError.message || "Email atau password salah.");
-        }
-        return;
-      }
-
-      // 4. Setup admin / demo role in database (non-blocking)
-      try {
-        if (emailVal === "saga7o@example.com") {
-          await supabase.rpc("setup_saga7o_admin" as never);
-        } else if (emailVal === "admin@example.com" || emailVal === "guru@example.com") {
-          await supabase.rpc("setup_demo_user" as never, { target_email: emailVal } as never);
-        }
-      } catch (e) {
-        console.warn("setup user warning:", e);
-      }
-
+      await signInWithEmailAndPassword(getFirebaseAuth(), emailVal, passVal);
       toast.success("Berhasil masuk ke portal!");
-      // Hard refresh navigation to ensure auth session cookies/storage are immediately available
       window.location.href = "/app";
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Login error:", err);
-      setError(err?.message || "Terjadi kesalahan saat masuk. Silakan coba lagi.");
+      setError(mapFirebaseAuthError(err));
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function handlePasswordReset() {
+    let targetEmail = (email || "").trim().toLowerCase();
+    if (targetEmail === "saga7o") {
+      targetEmail = "saga7o@example.com";
+    }
+    if (!targetEmail) {
+      toast.error("Silakan masukkan alamat email Anda terlebih dahulu.");
+      return;
+    }
+    try {
+      await sendPasswordResetEmail(getFirebaseAuth(), targetEmail);
+      toast.success(`Tautan reset password telah dikirim ke ${targetEmail}.`);
+    } catch (err: unknown) {
+      toast.error(mapFirebaseAuthError(err));
     }
   }
 
@@ -268,7 +183,7 @@ function AuthPage() {
 
     setLoading(true);
     try {
-      // 1. Register teacher via server function (ensures pre-confirmed account & profile creation)
+      // 1. Register teacher via server function (creates Firebase Auth user, custom claims & Firestore profile)
       await registerTeacherFn({
         data: {
           name: regName.trim(),
@@ -281,47 +196,22 @@ function AuthPage() {
       });
 
       // 2. Immediately sign in with credentials
-      const { error: signInError } = await supabase.auth.signInWithPassword({
-        email: cleanEmail,
-        password: regPassword,
-      });
-
-      if (signInError) {
+      try {
+        await signInWithEmailAndPassword(getFirebaseAuth(), cleanEmail, regPassword);
+        toast.success("Pendaftaran guru berhasil! Selamat datang di VokasiFlow AI.");
+        window.location.href = "/app";
+      } catch {
         toast.success("Akun guru berhasil dibuat! Silakan masuk.");
         setAuthMode("login");
         setEmail(cleanEmail);
         setPassword(regPassword);
-        return;
       }
-
-      toast.success("Pendaftaran guru berhasil! Selamat datang di VokasiFlow AI.");
-      window.location.href = "/app";
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Register error:", err);
-      // Fallback: If server function threw, attempt client-side signup
-      try {
-        const { error: fallbackSignUpErr } = await supabase.auth.signUp({
-          email: cleanEmail,
-          password: regPassword,
-          options: {
-            data: {
-              name: regName.trim(),
-              phone: regPhone.trim(),
-              position: regPosition.trim() || "Guru Pembimbing Magang",
-              school_id: selectedSchool,
-            },
-          },
-        });
-        if (!fallbackSignUpErr) {
-          toast.success("Pendaftaran berhasil! Silakan masuk.");
-          setAuthMode("login");
-          setEmail(cleanEmail);
-          setPassword(regPassword);
-          return;
-        }
-      } catch {}
-
-      setError(err?.message || "Gagal melakukan pendaftaran akun guru. Silakan coba lagi.");
+      setError(
+        (err as { message?: string })?.message ||
+          "Gagal melakukan pendaftaran akun guru. Silakan coba lagi.",
+      );
     } finally {
       setLoading(false);
     }
@@ -331,20 +221,12 @@ function AuthPage() {
     setError(null);
     setLoading(true);
     try {
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: `${window.location.origin}/app`,
-        },
-      });
-
-      if (oauthError) {
-        setError(oauthError.message || "Gagal otentikasi akun Google.");
-        setLoading(false);
-      }
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(getFirebaseAuth(), provider);
+      toast.success("Berhasil masuk dengan Google!");
+      window.location.href = "/app";
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Terjadi kesalahan otentikasi Google.";
-      setError(msg);
+      setError(mapFirebaseAuthError(err));
       setLoading(false);
     }
   }
@@ -392,20 +274,12 @@ function AuthPage() {
 
     setLoading(true);
     try {
-      const { error: oauthError } = await supabase.auth.signInWithOAuth({
-        provider: "google",
-        options: {
-          redirectTo: `${window.location.origin}/app`,
-        },
-      });
-
-      if (oauthError) {
-        setError(oauthError.message || "Gagal melakukan pendaftaran via Google.");
-        setLoading(false);
-      }
+      const provider = new GoogleAuthProvider();
+      await signInWithPopup(getFirebaseAuth(), provider);
+      toast.success("Pendaftaran via Google berhasil!");
+      window.location.href = "/app";
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Terjadi kesalahan pendaftaran Google.";
-      setError(msg);
+      setError(mapFirebaseAuthError(err));
       setLoading(false);
     }
   }
@@ -612,6 +486,16 @@ function AuthPage() {
                 </div>
               </label>
 
+              <div className="flex justify-end -mt-1">
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  Lupa password? Kirim tautan reset
+                </button>
+              </div>
+
               {error ? (
                 <div
                   id="auth-login-error"
@@ -620,34 +504,6 @@ function AuthPage() {
                   className="rounded-xl bg-destructive/10 p-3.5 text-xs text-destructive font-medium space-y-2"
                 >
                   <p className="leading-relaxed">{error}</p>
-                  {(error.toLowerCase().includes("konfirmasi") ||
-                    error.toLowerCase().includes("confirmed") ||
-                    error.toLowerCase().includes("verifikasi")) && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const targetEmail = (email || "").trim().toLowerCase();
-                        if (!targetEmail) {
-                          toast.error("Silakan masukkan email terlebih dahulu.");
-                          return;
-                        }
-                        try {
-                          await supabase.auth.resend({
-                            type: "signup",
-                            email: targetEmail,
-                          });
-                          toast.success(
-                            `Tautan aktivasi email berhasil dikirim ulang ke ${targetEmail}.`,
-                          );
-                        } catch (e: any) {
-                          toast.error(e?.message || "Gagal mengirim ulang email.");
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 text-[11px] font-bold text-primary underline hover:opacity-80 transition-opacity"
-                    >
-                      <Mail className="h-3.5 w-3.5" /> Kirim Ulang Tautan Konfirmasi Email
-                    </button>
-                  )}
                 </div>
               ) : null}
 
@@ -716,7 +572,8 @@ function AuthPage() {
                     </option>
                     {(schools && schools.length > 0 ? schools : DUMMY_SCHOOLS).map((s) => (
                       <option key={s.id} value={s.id}>
-                        {s.name} {s.city ? `(${s.city})` : s.school_code ? `(${s.school_code})` : ""}
+                        {s.name}{" "}
+                        {s.city ? `(${s.city})` : s.school_code ? `(${s.school_code})` : ""}
                       </option>
                     ))}
                   </select>

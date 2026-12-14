@@ -19,7 +19,7 @@ function AppIndexRedirect() {
 
   useEffect(() => {
     if (me) {
-      if (me.role === "ADMIN") {
+      if (me.role === "ADMIN" || me.role === "SUPER_ADMIN") {
         navigate({ to: "/app/admin/dashboard", replace: true });
       } else {
         navigate({ to: "/app/guru/dashboard", replace: true });

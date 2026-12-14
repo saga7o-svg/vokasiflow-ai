@@ -27,7 +27,8 @@ import {
   Compass,
   Briefcase,
 } from "lucide-react";
-import { supabase } from "@/integrations/supabase/client";
+import { signOut as firebaseSignOut } from "firebase/auth";
+import { getFirebaseAuth } from "@/integrations/firebase/client";
 import { getMe, globalSearch, listSchools, updateTeacherProfileFn } from "@/lib/api.functions";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
@@ -155,7 +156,7 @@ export function AppShell({
   async function signOut() {
     await queryClient.cancelQueries();
     queryClient.clear();
-    await supabase.auth.signOut();
+    await firebaseSignOut(getFirebaseAuth());
     navigate({ to: "/auth", search: { mode: "login" }, replace: true });
   }
 
@@ -713,7 +714,22 @@ export function Loading({ count = 3 }: { count?: number }) {
   );
 }
 
-export function CompleteProfileModal({ me, onClose }: { me: any; onClose: () => void }) {
+export function CompleteProfileModal({
+  me,
+  onClose,
+}: {
+  me:
+    | {
+        name?: string | null;
+        schoolId?: string | null;
+        position?: string | null;
+        phone?: string | null;
+        email?: string | null;
+      }
+    | null
+    | undefined;
+  onClose: () => void;
+}) {
   const queryClient = useQueryClient();
   const fetchSchools = useServerFn(listSchools);
   const updateProfile = useServerFn(updateTeacherProfileFn);

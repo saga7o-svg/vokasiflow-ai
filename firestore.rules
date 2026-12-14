@@ -1,0 +1,65 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (VokasiFlow AI - Cloud Firestore)
+// ===============================================================
+//
+// All database reads and writes are executed server-side via
+// TanStack Start Server Functions using firebase-admin/firestore
+// after verifying the caller's Firebase ID Token and enforcing
+// role, school_id isolation, and demo view-only guards.
+//
+// Collection: schools/{schoolId}
+//   - id, name, school_code, address, city, province, contact_name,
+//     contact_phone, mentor, partnership_type, status, created_at, updated_at
+//
+// Collection: profiles/{uid}
+//   - id (uid), name, email, school_id, role (SUPER_ADMIN|ADMIN|GURU),
+//     phone, position, status, created_at, updated_at
+//
+// Collection: companies/{companyId}
+//   - id, name, company_code, industry, address (incl. <!--meta:{"branches":[...]}-->),
+//     city, province, contact_name, contact_email, contact_phone, status,
+//     created_at, updated_at
+//
+// Collection: company_quotas/{companyId}_{competencySlug}_{period}
+//   - id, company_id, competency, period, quota, used_quota, created_at, updated_at
+//
+// Collection: students/{studentId}
+//   - id, school_id, student_number, name, gender, birth_date, phone, email,
+//     competency, status, created_at, updated_at
+//
+// Collection: internships/{internshipId}
+//   - id, student_id, school_id, company_id, competency, period, start_date,
+//     end_date, status, submitted_by, approved_by, approval_note,
+//     rejection_note, created_at, updated_at
+//
+// Collection: internship_reports/{reportId}
+//   - id, internship_id, school_id, report_date, activity, achievement,
+//     obstacles, notes, created_by, created_at, updated_at
+//
+// Collection: attendance/{internshipId}_{date}
+//   - id, internship_id, school_id, date, status, check_in, check_out, notes, created_at
+//
+// Collection: evaluations/{internshipId}
+//   - id, internship_id, school_id, technical_score, non_technical_score,
+//     discipline_score, attendance_score, final_score, evaluator_name,
+//     notes, created_at, updated_at
+//
+// Collection: competency_demand/{demandId}
+//   - id, competency, company_id, location, period, requested_quota, created_at
+//
+// Collection: audit_logs/{logId}
+//   - id, user_id, user_email, action, entity, entity_id, detail, created_at
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Defense-in-depth: Deny all direct client access to Firestore.
+    // All queries and mutations must go through authenticated Vercel ServerFns.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

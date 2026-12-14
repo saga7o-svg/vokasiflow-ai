@@ -1,119 +1,140 @@
 {
-  "version": 1,
   "skills": {
     "accessibility": {
-      "source": "addyosmani/web-quality-skills",
-      "sourceType": "github",
+      "computedHash": "37d4d253f2013656204061d60c118ff574de71ee2ef7724c05ea9b1df707b3cc",
       "skillPath": "skills/accessibility/SKILL.md",
-      "computedHash": "ebfa09617a2ac4fd64afd73267726b787145a8d14294df3f8802b462c91594ab"
+      "source": "addyosmani/web-quality-skills",
+      "sourceType": "github"
     },
     "airtable-automation": {
-      "source": "claude-office-skills/skills",
-      "sourceType": "github",
+      "computedHash": "a56abf0f677c565d480d755b17f8c99a829c8a43d9c6ca4d5dbc61c2c00479bf",
       "skillPath": "airtable-automation/SKILL.md",
-      "computedHash": "8f14539b3b281f8f4bff3bf16e0e3020ac0985c43f2a2f8cba60301295b6a780"
+      "source": "claude-office-skills/skills",
+      "sourceType": "github"
     },
     "code-review": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
+      "computedHash": "478e333e4026d3f96134b1a044d5b6645eb8fa649e8c798a134c0458972de8ed",
       "skillPath": "skills/engineering/code-review/SKILL.md",
-      "computedHash": "b4f17857c85ca60af1df7d0b623dd03c2a48419f6123e714f3d9748ca744a1bf"
+      "source": "mattpocock/skills",
+      "sourceType": "github"
     },
     "diagnosing-bugs": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
+      "computedHash": "dcdc23d479b392b7a59fd54c8a56a01b343f9a50259a95cff36766c07bf6907c",
       "skillPath": "skills/engineering/diagnosing-bugs/SKILL.md",
-      "computedHash": "dcaaa3eb81195329f65f27574d9a67dc776160dd2e4d7798d1afb1e4a5f3695a"
+      "source": "mattpocock/skills",
+      "sourceType": "github"
     },
     "documentation-and-adrs": {
-      "source": "addyosmani/agent-skills",
-      "sourceType": "github",
+      "computedHash": "a66621d16b4bb3fb09c15a9336085a5e2e3553ad62dece36f3c6bd0e9feffeed",
       "skillPath": "skills/documentation-and-adrs/SKILL.md",
-      "computedHash": "7464fd2950b99fb00bbf65cab27653e0a049eef00c98927713ffdfe232a9daa9"
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
     },
     "documentation-writer": {
-      "source": "github/awesome-copilot",
-      "sourceType": "github",
+      "computedHash": "b2de0a266264b7a994d9bf1b771d3b35ab3780d16ccd658ffceb2936d3df1db6",
       "skillPath": "skills/documentation-writer/SKILL.md",
-      "computedHash": "ee53d65b163cd7eb953a930c95841cfe398cc2c0bd24c06508bbaa07c432be35"
+      "source": "github/awesome-copilot",
+      "sourceType": "github"
     },
     "excel-automation": {
-      "source": "claude-office-skills/skills",
-      "sourceType": "github",
+      "computedHash": "b47d5f28f9d5a02b9471cfc1c8870effc54f00cded594f9ead8fd5f83d9fb774",
       "skillPath": "excel-automation/SKILL.md",
-      "computedHash": "cfca335f10ee2f1c3afe3fceacc8c0a95af657abae1b9bba0c8320865d437043"
+      "source": "claude-office-skills/skills",
+      "sourceType": "github"
     },
     "find-skills": {
-      "source": "vercel-labs/skills",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/find-skills/SKILL.md",
-      "computedHash": "b146008599c31057cef1c145774cea5d5afb30e8f43fa802e47a4b461419aaaf"
+      "source": "vercel-labs/skills",
+      "sourceType": "github"
+    },
+    "firebase-firestore": {
+      "commit": "2b37ae267308d9d608b61ee04de775442c6e6560",
+      "computedHash": "930ab200c65154e594cd276aa6b76bc03b0d59473f9b2e96790fa8d1dedad998",
+      "skillPath": "skills/firebase-firestore/SKILL.md",
+      "source": "firebase/agent-skills",
+      "sourceType": "github"
+    },
+    "firebase-security-rules-auditor": {
+      "commit": "2b37ae267308d9d608b61ee04de775442c6e6560",
+      "computedHash": "07b3a397775d2c2779b649d137d5a3c03373b141b4d2f3cbc9e4be75249915e1",
+      "skillPath": "skills/firebase-security-rules-auditor/SKILL.md",
+      "source": "firebase/agent-skills",
+      "sourceType": "github"
+    },
+    "firestore-rules-creation": {
+      "commit": "2b37ae267308d9d608b61ee04de775442c6e6560",
+      "computedHash": "5b6d63d084b12516e84059620db56e1ccc0757c942e088927cc230fbe462d35c",
+      "skillPath": "skills/firestore-rules-creation/SKILL.md",
+      "source": "firebase/agent-skills",
+      "sourceType": "github"
     },
     "gemini-api-dev": {
-      "source": "google-gemini/gemini-skills",
-      "sourceType": "github",
+      "computedHash": "c871b1ec417d27ac7fb387766320c69ff4d22c19bd29882aaaffdfd49b37bb8b",
       "skillPath": "skills/gemini-api-dev/SKILL.md",
-      "computedHash": "ade92313b4a3fafbc647fb2c4a67f32640bbb6fc5a875a6c56fe1e10580c4278"
+      "source": "google-gemini/gemini-skills",
+      "sourceType": "github"
     },
     "improve-codebase-architecture": {
-      "source": "mattpocock/skills",
-      "sourceType": "github",
+      "computedHash": "9f3492d2e406d9794c6b77299a87100408fc49a300357ccfb29f3f277e6678eb",
       "skillPath": "skills/engineering/improve-codebase-architecture/SKILL.md",
-      "computedHash": "016f12709bff30a27419e8add978a9be70f5ca1fb6738b3be6793038e0aba631"
+      "source": "mattpocock/skills",
+      "sourceType": "github"
     },
     "performance-optimization": {
-      "source": "addyosmani/agent-skills",
-      "sourceType": "github",
+      "computedHash": "3a1e7bc0b7109d84ce8b480f581bb4db2911f1366f7b9dc1fc00cf1fa3938c85",
       "skillPath": "skills/performance-optimization/SKILL.md",
-      "computedHash": "cd729dc7d35b5c2d17fd574dd08f765f0a2775117f01da2f65a6b25c21e879bb"
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
     },
     "safe-refactor": {
-      "source": "juliusbrussee/caveman",
-      "sourceType": "github",
+      "computedHash": "709db1dfde3fe3baa362ecdb3f1f3c0be27587358242737dfa4ca82a23744269",
       "skillPath": "skills/safe-refactor/SKILL.md",
-      "computedHash": "9df34a21a7a2c18ce13dbbe4a3f66b4e91df9e4bc33c1c9da8a80261583367ec"
+      "source": "juliusbrussee/caveman",
+      "sourceType": "github"
     },
     "security-and-hardening": {
-      "source": "addyosmani/agent-skills",
-      "sourceType": "github",
+      "computedHash": "9288b899c51b6a9d7b2b18e5f8118865e687eaa141cc798395a3c937f4c2a614",
       "skillPath": "skills/security-and-hardening/SKILL.md",
-      "computedHash": "47d027526d7e0be784a19a034f18cba328009b3c8fe483f16e4b12530cf82183"
+      "source": "addyosmani/agent-skills",
+      "sourceType": "github"
     },
     "security-audit": {
-      "source": "cloudflare/security-audit-skill",
-      "sourceType": "github",
+      "computedHash": "a50239d86d20afe15b6bb990e6a8f3e170967f8c05e5017fc1eb9d4e19dbca2d",
       "skillPath": "skills/security-audit/SKILL.md",
-      "computedHash": "0f858feecab83071b81e658c32f361bb8af34b5bf567ba0a86ff94383c055e7f"
+      "source": "cloudflare/security-audit-skill",
+      "sourceType": "github"
     },
     "security-review": {
-      "source": "getsentry/skills",
-      "sourceType": "github",
+      "computedHash": "fbb41eb16f6f3342d6885d179e543401ce69588a64965211d2093ea4bf59dafb",
       "skillPath": "skills/security-review/SKILL.md",
-      "computedHash": "1eee1e41aa0a0e75dbbe0cac387e3d61bedf51af1888f184301a173731e6973e"
+      "source": "getsentry/skills",
+      "sourceType": "github"
     },
     "seo": {
-      "source": "addyosmani/web-quality-skills",
-      "sourceType": "github",
+      "computedHash": "b0401d957f9befbedb5904205a7d1310adb7c58d1326d365ee9ea630dab95926",
       "skillPath": "skills/seo/SKILL.md",
-      "computedHash": "3d72168e266b759454b3e16028e7306ec716f21de6878cac7e98a0a3834ab5db"
+      "source": "addyosmani/web-quality-skills",
+      "sourceType": "github"
     },
     "supabase-postgres-best-practices": {
-      "source": "supabase/agent-skills",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/supabase-postgres-best-practices/SKILL.md",
-      "computedHash": "128fac78002d916c8ca908245d398e634f540d8bcf20915b2b2359aeb18eba59"
+      "source": "supabase/agent-skills",
+      "sourceType": "github"
     },
     "technical-writing": {
-      "source": "riekelt/technical-writer",
-      "sourceType": "github",
+      "computedHash": "20049cf7031a9a2c429f5940c859f00667fd740435f9140d809b35f6f84f0f14",
       "skillPath": "plugins/technical-writer/skills/technical-writing/SKILL.md",
-      "computedHash": "06cab650340ca7a55d7d1a6dc69dcd6b66a6de562d86ccca2e57bce2368c1a04"
+      "source": "riekelt/technical-writer",
+      "sourceType": "github"
     },
     "vercel-react-best-practices": {
-      "source": "vercel-labs/agent-skills",
-      "sourceType": "github",
+      "computedHash": "",
       "skillPath": "skills/react-best-practices/SKILL.md",
-      "computedHash": "ca7b0c0c6e5f2750043f7f0cd72d16ac4e2abc48f9b5500d047a4b77a2506212"
+      "source": "vercel-labs/agent-skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

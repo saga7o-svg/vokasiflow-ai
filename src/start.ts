@@ -1,7 +1,7 @@
 import { createStart } from "@tanstack/react-start";
-import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
+import { attachFirebaseAuth } from "@/integrations/firebase/auth-attacher";
 
 export const startInstance = createStart(() => ({
   requestMiddleware: [],
-  functionMiddleware: [attachSupabaseAuth],
+  functionMiddleware: [attachFirebaseAuth],
 }));

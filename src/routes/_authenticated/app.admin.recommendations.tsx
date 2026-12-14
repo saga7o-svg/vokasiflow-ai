@@ -81,16 +81,20 @@ function SmartMatchingPage() {
   useEffect(() => {
     if (companies.length > 0 && !selectedCompanyId) {
       const firstComp = companies[0];
-      setSelectedCompanyId(firstComp.id);
-      if (firstComp.branches && firstComp.branches.length > 0) {
-        setSelectedBranchId(firstComp.branches[0].id);
+      if (firstComp) {
+        setSelectedCompanyId(firstComp.id);
+        const firstBranch = firstComp.branches?.[0];
+        if (firstBranch) {
+          setSelectedBranchId(firstBranch.id);
+        }
       }
     }
   }, [companies, selectedCompanyId]);
 
   const currentCompany = companies.find((c) => c.id === selectedCompanyId);
   const currentBranches = currentCompany?.branches ?? [];
-  const currentBranch = currentBranches.find((b) => b.id === selectedBranchId) ?? currentBranches[0];
+  const currentBranch =
+    currentBranches.find((b) => b.id === selectedBranchId) ?? currentBranches[0];
 
   const nearestMutation = useMutation({
     mutationFn: async () => {
@@ -153,8 +157,8 @@ function SmartMatchingPage() {
             </h1>
             <p className="text-sm md:text-base text-slate-300 leading-relaxed">
               Temukan SMK terdekat dari lokasi cabang PKT dan filter kandidat siswa magang
-              berdasarkan kualifikasi &amp; kemampuan khusus (seperti kepemilikan SIM A/C, mengemudi,
-              sertifikasi K3, software, dll).
+              berdasarkan kualifikasi &amp; kemampuan khusus (seperti kepemilikan SIM A/C,
+              mengemudi, sertifikasi K3, software, dll).
             </p>
           </div>
         </div>
@@ -213,8 +217,9 @@ function SmartMatchingPage() {
                       const cId = e.target.value;
                       setSelectedCompanyId(cId);
                       const targetC = companies.find((c) => c.id === cId);
-                      if (targetC && targetC.branches && targetC.branches.length > 0) {
-                        setSelectedBranchId(targetC.branches[0].id);
+                      const firstBranch = targetC?.branches?.[0];
+                      if (firstBranch) {
+                        setSelectedBranchId(firstBranch.id);
                       } else {
                         setSelectedBranchId("");
                       }
@@ -279,8 +284,11 @@ function SmartMatchingPage() {
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <MapPinned className="h-4 w-4 text-primary shrink-0" />
                   <span>
-                    <strong>Lokasi Cabang:</strong> {currentBranch?.address || currentCompany?.address || "-"}
-                    {currentBranch?.city || currentCompany?.city ? ` • Kota/Kab: ${currentBranch?.city || currentCompany?.city}` : ""}
+                    <strong>Lokasi Cabang:</strong>{" "}
+                    {currentBranch?.address || currentCompany?.address || "-"}
+                    {currentBranch?.city || currentCompany?.city
+                      ? ` • Kota/Kab: ${currentBranch?.city || currentCompany?.city}`
+                      : ""}
                   </span>
                 </div>
 
@@ -313,8 +321,12 @@ function SmartMatchingPage() {
                   return (
                     <GoogleMapsView
                       originName={`${nearestResult.company.name} (${nearestResult.branch?.name || "Pusat"})`}
-                      originAddress={nearestResult.branch?.address || nearestResult.company.address || undefined}
-                      originCity={nearestResult.branch?.city || nearestResult.company.city || undefined}
+                      originAddress={
+                        nearestResult.branch?.address || nearestResult.company.address || undefined
+                      }
+                      originCity={
+                        nearestResult.branch?.city || nearestResult.company.city || undefined
+                      }
                       originCoords={activeRec?.originCoords}
                       destinationName={activeRec?.schoolName}
                       destinationAddress={activeRec?.schoolAddress || activeRec?.schoolName}
@@ -335,7 +347,8 @@ function SmartMatchingPage() {
                     {nearestResult.branch?.name ? `(${nearestResult.branch.name})` : ""}
                   </h3>
                   <span className="text-xs text-muted-foreground font-medium bg-softgray px-3 py-1 rounded-full">
-                    Lokasi Cabang PKT: {nearestResult.branch?.city || nearestResult.company.city || "Pusat"}
+                    Lokasi Cabang PKT:{" "}
+                    {nearestResult.branch?.city || nearestResult.company.city || "Pusat"}
                   </span>
                 </div>
 
@@ -407,9 +420,7 @@ function SmartMatchingPage() {
                             <Sparkles className="h-3.5 w-3.5 text-primary" />
                             <span>Analisis Kesesuaian Lokasi AI:</span>
                           </div>
-                          <p className="text-muted-foreground leading-relaxed">
-                            {sch.aiReasoning}
-                          </p>
+                          <p className="text-muted-foreground leading-relaxed">{sch.aiReasoning}</p>
                         </div>
 
                         {/* Action Buttons for Google Maps */}
@@ -418,7 +429,9 @@ function SmartMatchingPage() {
                             type="button"
                             onClick={() => {
                               setSelectedSchoolForMap(sch);
-                              document.getElementById("map-section")?.scrollIntoView({ behavior: "smooth" });
+                              document
+                                .getElementById("map-section")
+                                ?.scrollIntoView({ behavior: "smooth" });
                             }}
                             className={cn(
                               "flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border",
@@ -428,7 +441,11 @@ function SmartMatchingPage() {
                             )}
                           >
                             <Compass className="h-3.5 w-3.5" />
-                            <span>{isSelectedOnMap ? "Sedang Ditampilkan di Peta" : "Tampilkan Rute di Peta"}</span>
+                            <span>
+                              {isSelectedOnMap
+                                ? "Sedang Ditampilkan di Peta"
+                                : "Tampilkan Rute di Peta"}
+                            </span>
                           </button>
 
                           <a
@@ -504,10 +521,18 @@ function SmartMatchingPage() {
                         {c.name}
                       </option>
                     ))}
-                    <option value="PT Kelola Jasa Artha (KJA) - Cabang Sidoarjo">PT Kelola Jasa Artha (KJA) - Cabang Sidoarjo</option>
-                    <option value="PT Advantage SCM (ACS) - Cabang Denpasar">PT Advantage SCM (ACS) - Cabang Denpasar</option>
-                    <option value="PT Advantage SCM (ACS) - Cabang Surabaya">PT Advantage SCM (ACS) - Cabang Surabaya</option>
-                    <option value="PT Swadharma Sarana Informatika (SSI) - Cabang Surabaya">PT Swadharma Sarana Informatika (SSI) - Cabang Surabaya</option>
+                    <option value="PT Kelola Jasa Artha (KJA) - Cabang Sidoarjo">
+                      PT Kelola Jasa Artha (KJA) - Cabang Sidoarjo
+                    </option>
+                    <option value="PT Advantage SCM (ACS) - Cabang Denpasar">
+                      PT Advantage SCM (ACS) - Cabang Denpasar
+                    </option>
+                    <option value="PT Advantage SCM (ACS) - Cabang Surabaya">
+                      PT Advantage SCM (ACS) - Cabang Surabaya
+                    </option>
+                    <option value="PT Swadharma Sarana Informatika (SSI) - Cabang Surabaya">
+                      PT Swadharma Sarana Informatika (SSI) - Cabang Surabaya
+                    </option>
                   </select>
                 </div>
 

@@ -28,7 +28,6 @@ import {
   EyeOff,
 } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/app/admin/users")({
   head: () => ({
@@ -149,8 +148,9 @@ function AdminUsersPage() {
       setSchoolId("");
       setRole("GURU");
     },
-    onError: (err: any) => {
-      const msg = err?.message || err?.data?.message || "Gagal membuat akun.";
+    onError: (err: unknown) => {
+      const e = err as { message?: string; data?: { message?: string } };
+      const msg = e?.message || e?.data?.message || "Gagal membuat akun.";
       toast.error(msg);
       console.error("Create user error:", err);
     },
@@ -171,8 +171,9 @@ function AdminUsersPage() {
       queryClient.invalidateQueries({ queryKey: ["users-list"] });
       setEditModalOpen(false);
     },
-    onError: (err: any) => {
-      const msg = err?.message || err?.data?.message || "Gagal memperbarui akun.";
+    onError: (err: unknown) => {
+      const e = err as { message?: string; data?: { message?: string } };
+      const msg = e?.message || e?.data?.message || "Gagal memperbarui akun.";
       toast.error(msg);
       console.error("Update user error:", err);
     },
@@ -186,8 +187,9 @@ function AdminUsersPage() {
       toast.success("Akun pengguna berhasil dihapus.");
       queryClient.invalidateQueries({ queryKey: ["users-list"] });
     },
-    onError: (err: any) => {
-      const msg = err?.message || err?.data?.message || "Gagal menghapus akun pengguna.";
+    onError: (err: unknown) => {
+      const e = err as { message?: string; data?: { message?: string } };
+      const msg = e?.message || e?.data?.message || "Gagal menghapus akun pengguna.";
       toast.error(msg);
       console.error("Delete user error:", err);
     },
@@ -587,11 +589,15 @@ function AdminUsersPage() {
               <div className="bg-background/80 rounded-xl p-3 border border-border space-y-2 text-xs font-mono">
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground font-sans">Nama:</span>
-                  <span className="font-bold text-foreground font-sans">{createdAccountInfo.name}</span>
+                  <span className="font-bold text-foreground font-sans">
+                    {createdAccountInfo.name}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground font-sans">Role:</span>
-                  <span className="font-bold text-primary font-sans">{createdAccountInfo.role}</span>
+                  <span className="font-bold text-primary font-sans">
+                    {createdAccountInfo.role}
+                  </span>
                 </div>
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground font-sans">Email:</span>
@@ -610,7 +616,11 @@ function AdminUsersPage() {
                 onClick={() => handleCopyCredentials(createdAccountInfo)}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-secondary text-secondary-foreground px-4 py-2 text-xs font-semibold hover:bg-softgray transition-colors"
               >
-                {copiedKey ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
+                {copiedKey ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-600" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5" />
+                )}
                 {copiedKey ? "Tersalin!" : "Salin Kredensial"}
               </button>
               <button
@@ -694,7 +704,11 @@ function AdminUsersPage() {
                     className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                     title={showPassword ? "Sembunyikan password" : "Tampilkan password"}
                   >
-                    {showPassword ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                    {showPassword ? (
+                      <EyeOff className="h-3.5 w-3.5" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" />
+                    )}
                   </button>
                 </div>
               </div>
