@@ -1,170 +1,183 @@
-# Panduan Pengembang VokasiFlow AI (Developer Guide)
+# Panduan pengembang VokasiFlow AI
 
-> **Versi Dokumen:** 1.0.0  
-> **Terakhir Diperbarui:** 27 Agustus 2026  
-> **Target Audiens:** Software Engineer, Frontend/Backend Developer, DevOps, System Architect  
-> **Format Interaktif:** Buka file [developer-guide.html](file:///c:/Users/SANTO/Vibecoding/vokasiflow-ai/docs/developer-guide.html) di browser untuk tampilan visual lengkap dengan diagram Mermaid & pencarian instan.
+Dokumen ini menjelaskan arsitektur aplikasi, pembagian modul frontend dan backend, mekanisme keamanan serta efisiensi kuota Firestore, variabel lingkungan, dan perintah verifikasi lokal bagi tim pengembang.
 
----
+## Ikhtisar sistem
 
-## 1. Ikhtisar Arsitektur Proyek (System Overview)
-
-VokasiFlow AI adalah platform SaaS B2B terintegrasi untuk pengelolaan program magang vokasi (SMK/Politeknik) dan kemitraan industri (DUDI). Platform ini dirancang dengan arsitektur modern berbasis TypeScript penuh:
+VokasiFlow AI berjalan di atas React 19, TanStack Router, TanStack Start, dan Nitro v3 dengan Firebase Authentication serta Cloud Firestore (`asia-southeast2`) sebagai backend utama.
 
 ```mermaid
-graph TD
-    Client[Browser / SPA Client] -->|Vite + React 18 + TS| Router[TanStack Router (File-Based)]
-    Router --> Shell[App Layout & Role Guard]
-    Shell --> AdminRoutes[Admin Dashboard & AI Analytics]
-    Shell --> GuruRoutes[Guru Monitoring & Evaluations]
-    Client -->|REST & Realtime| Supabase[Supabase Backend]
-    Client -->|Maps JS API| GMaps[Google Maps Platform]
-    Supabase --> PG[(PostgreSQL 15 Database)]
-    Supabase --> Auth[Supabase GoTrue Auth]
-    Supabase --> RLS[Row Level Security Engine]
-    Supabase --> RPC[Stored Procedures / Custom RPC]
+flowchart TD
+    Browser["Browser (React 19 + TanStack Router & Query)"] -->|"Server Fn RPC / SSR"| Server["TanStack Start + Nitro v3 (Node 24)"]
+    Browser -->|"Client Auth"| FAuth["Firebase Authentication"]
+    Browser -->|"Dynamic Lazy Chunk"| Leaflet["GoogleMapsView (Leaflet)"]
+    Server -->|"Barrel: src/lib/api.functions.ts"| Api["Domain Modules (src/server/api/*)"]
+    Api -->|"Dynamic Import Inside Handler"| Ctx["context.server.ts + ttl-cache.server.ts"]
+    Ctx --> AdminSDK["Firebase Admin SDK"]
+    Ctx --> Firestore["Cloud Firestore"]
+    Api -->|"Dynamic Import Inside Handler"| Gemini["src/lib/gemini.ts (@google/genai)"]
+    Api -->|"Server Fetch (Process Env)"| GMaps["Google Maps Routes API"]
 ```
 
-### Core Tech Stack
-- **Frontend Framework:** React 18 + Vite + TypeScript (Strict Mode)
-- **Routing & State:** TanStack Router (File-based routing di `src/routes/`), TanStack Query
-- **Styling & UI:** Tailwind CSS, Radix UI primitives, Lucide Icons, Framer Motion
-- **Backend & Database:** Supabase (PostgreSQL 15, Row Level Security, Custom RPC Functions, Realtime subscriptions)
-- **Maps & Geolocation:** Google Maps JavaScript API (Marker Clustering, Directions Service, Distance Matrix)
-- **Data Ingestion:** Client-side Excel parsing & validation via SheetJS (`xlsx`)
+### Tech stack utama
 
----
+- **Frontend dan routing**: React 19, Vite 8 (`resolve.tsconfigPaths`), Tailwind CSS v4, TanStack Router (`src/routes/`), TanStack Query, Lucide React, Recharts, SheetJS (`xlsx`), dan Leaflet (di-load secara lazy hanya di sisi browser).
+- **Server runtime**: TanStack Start + Nitro v3 (`nitro.config.ts`) dengan entry `src/server.ts` yang membubuhkan security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`) dan menormalkan SSR error.
+- **Database dan autentikasi**: Firebase Authentication (Email/Password + Google Sign-In) dan Cloud Firestore melalui Firebase Admin SDK di server (`src/integrations/firebase/admin.server.ts`).
+- **Analitik AI dan peta rute**: `@google/genai` untuk rekomendasi sekolah, pencocokan skill, dan analisis kurikulum, serta Google Maps Routes API (`getGoogleRoutePolylineFn` dan `src/lib/gemini.ts`) dengan fallback koordinat lokal di `src/lib/geo-utils.ts`.
 
-## 2. Struktur Direktori Proyek
+## Struktur direktori
 
-```
+```text
 vokasiflow-ai/
-├── .agents/                    # Agent Skills & automations
-├── docs/                       # Dokumentasi resmi
-│   ├── developer-guide.html    # Panduan Programmer interaktif
-│   ├── user-manual.html        # Panduan Pengguna interaktif
-│   ├── DEVELOPER_GUIDE.md      # Panduan Teknis Markdown
-│   └── USER_MANUAL.md          # Panduan Pengguna Markdown
-├── public/                     # Static assets, favicon, icon
+├── docs/
+│   ├── DEVELOPER_GUIDE.md
+│   └── USER_MANUAL.md
+├── public/                              # Aset statis (/vokasi.png, /favicon.ico, /og-image.jpg)
 ├── src/
-│   ├── assets/                 # Logo, ilustrasi, media internal
 │   ├── components/
-│   │   ├── app/                # Komponen domain spesifik (Google Maps, Excel Modals, Layout Shell)
-│   │   └── ui/                 # Komponen UI primitif (Button, Modal, Input, Badge, Table, dll.)
-│   ├── hooks/                  # Custom React Hooks (useAuth, useMobile, useToast, dll.)
-│   ├── integrations/
-│   │   └── supabase/           # Supabase Client configuration & Database Type Definitions
-│   ├── lib/                    # Helper utilities (cn, formatters, excel parsers, validators)
+│   │   ├── app/                         # Komponen aplikasi & modal terpisah
+│   │   │   ├── shell.tsx                # Layout utama AppShell
+│   │   │   ├── navigation.ts            # Konfigurasi menu adminNav & guruNav
+│   │   │   ├── ui-primitives.tsx        # Card, Kpi, StatusBadge, EmptyState, Loading
+│   │   │   ├── complete-profile-modal.tsx
+│   │   │   ├── global-search-modal.tsx
+│   │   │   ├── table-pagination.tsx     # Kontrol footer pagination tabel
+│   │   │   ├── google-maps-view.tsx     # Komponen peta interaktif Leaflet
+│   │   │   ├── company-form-modals.tsx
+│   │   │   ├── internship-form-modal.tsx
+│   │   │   ├── student-form-modal.tsx
+│   │   │   ├── school-form-modal.tsx
+│   │   │   ├── user-form-modals.tsx
+│   │   │   └── *-import-modal.tsx       # Parser dan preview Excel SheetJS client-side
+│   │   └── landing/                     # Komponen landing page publik
+│   ├── hooks/
+│   │   ├── use-me.ts                    # Query profil pengguna aktif ["me"]
+│   │   └── use-pagination.ts            # Hook state pagination tabel
+│   ├── integrations/firebase/
+│   │   ├── client.ts                    # Inisialisasi Firebase Web SDK
+│   │   ├── admin.server.ts              # Singleton Firebase Admin Auth & Firestore
+│   │   ├── auth-middleware.ts           # Verifikasi ID token di setiap Server Fn
+│   │   ├── auth-attacher.ts             # Penyisipan token Bearer pada request
+│   │   ├── firestore-helpers.ts         # Normalisasi timestamp, error, batch write
+│   │   └── firestore-ops.server.ts      # Query helper, Custom Claims fast-path, telemetry read
+│   ├── lib/
+│   │   ├── api.functions.ts             # Barrel re-export untuk seluruh client route
+│   │   ├── analytics.ts                 # Regresi time-series forecasting demand
+│   │   ├── demo-data.ts                 # Fallback data read-only untuk akun demo
+│   │   ├── gemini.ts                    # Integrasi @google/genai dan Routes API
+│   │   ├── geo-utils.ts                 # Kamus koordinat kota dan decoder Google polyline
+│   │   ├── meta-serializer.ts           # Serialisasi metadata terstruktur
+│   │   ├── internship-excel.utils.ts    # Ekspor & template Excel peserta magang
+│   │   └── student-excel.utils.ts       # Ekspor & template Excel siswa
 │   ├── routes/
-│   │   ├── _authenticated/     # Rute terproteksi (Admin & Guru)
-│   │   │   ├── app.admin.*.tsx # Modul Admin: Sekolah, Industri, Siswa, Magang, Forecasting, Rekomendasi
-│   │   │   └── app.guru.*.tsx  # Modul Guru: Monitoring, Evaluasi, Magang, Siswa
-│   │   ├── auth.tsx            # Login, Registrasi, Forgot Password, Role Switcher
-│   │   ├── __root.tsx          # Root Layout & Global Context Providers
-│   │   └── index.tsx           # Public Landing Page VokasiFlow AI
-│   ├── router.tsx              # Konfigurasi router TanStack
-│   └── styles.css              # Global styles, variables, font setup
-└── supabase/
-    └── migrations/             # Migrasi SQL, skema tabel, RLS, dan RPC
+│   │   ├── __root.tsx                   # Root HTML, SEO meta, QueryClientProvider
+│   │   ├── index.tsx                    # Landing page publik
+│   │   ├── auth.tsx                     # Login, registrasi guru, Google Sign-In
+│   │   └── _authenticated/              # Route terproteksi (app.admin.* & app.guru.*)
+│   └── server/
+│       ├── api/                         # Implementasi endpoint domain createServerFn
+│       └── cache/ttl-cache.server.ts    # In-memory TTL cache & request coalescing
+└── tests/unit/                          # Unit test zero-dependency via node:test
 ```
 
----
+## Arsitektur backend dan server functions
 
-## 3. Skema Basis Data & Keamanan (Supabase & PostgreSQL)
+Seluruh endpoint backend menggunakan `createServerFn` dari TanStack Start dan diorganisasikan menurut domain bisnis di `src/server/api/`. Client route tetap mengimpor dari [src/lib/api.functions.ts](file:///c:/Users/SANTO/Vibecoding/vokasiflow-ai/src/lib/api.functions.ts) yang berfungsi sebagai barrel re-export.
 
-### Entitas Utama
-1. **`profiles`**
-   - Menyimpan profil pengguna (`id`, `email`, `role`, `full_name`, `school_id`, `nip`, `phone`, `avatar_url`).
-   - Role yang didukung: `'admin'`, `'guru'`, `'siswa'`, `'industri'`.
-2. **`schools`**
-   - Data SMK/Politeknik (`id`, `name`, `npsn`, `address`, `latitude`, `longitude`, `accreditation`, `mentor_count`, `partnership_type`).
-3. **`companies` & `company_branches`**
-   - Data mitra industri DUDI dan cabang lokasi PKT (`id`, `company_name`, `sector`, `address`, `latitude`, `longitude`, `quota`, `contact_person`).
-4. **`students`**
-   - Data siswa magang (`id`, `nisn`, `full_name`, `school_id`, `major`, `class_name`, `gpa`, `skills`, `status`).
-5. **`internship_placements`**
-   - Penempatan magang (`id`, `student_id`, `company_id`, `branch_id`, `teacher_id`, `start_date`, `end_date`, `status`, `score_technical`, `score_softskill`).
-6. **`internship_activities`**
-   - Log harian & presensi siswa (`id`, `placement_id`, `date`, `activity_description`, `attendance_status`, `verified_by_teacher`).
+| Modul                              | Tanggung jawab                                                                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/server/api/types.ts`          | Tipe dokumen Firestore (`SchoolDoc`, `StudentDoc`, `CompanyDoc`, `InternshipListItem`, dll.)                                                                       |
+| `src/server/api/shared.ts`         | Helper murni client-safe (`isDemoEmail`, `isSuperAdminEmail`, `assertAdminCaller`, `assertSuperAdminCaller`, `findMatchingCompanyId`, `normalizeInternshipStatus`) |
+| `src/server/api/context.server.ts` | Konteks server (`getOps`, `invalidateServerCaches`, `hydrateInternshipItems`)                                                                                      |
+| `src/server/api/auth-profile.ts`   | `getMe`, `listPublicSchools`, `registerTeacherAccount`, `updateTeacherProfileFn`                                                                                   |
+| `src/server/api/dashboard.ts`      | Agregasi metrik `getDashboard` dan `globalSearch`                                                                                                                  |
+| `src/server/api/schools.ts`        | CRUD dan bulk operations sekolah mitra                                                                                                                             |
+| `src/server/api/students.ts`       | CRUD, bulk import/update/delete, dan manajemen siswa                                                                                                               |
+| `src/server/api/companies.ts`      | Perusahaan PKT, cabang, kuota, dan seeding default                                                                                                                 |
+| `src/server/api/internships.ts`    | Penempatan magang, `listPendingInternships`, approval, laporan, absensi, dan evaluasi                                                                              |
+| `src/server/api/analytics.ts`      | `getSchoolPerformance` dan `getForecast`                                                                                                                           |
+| `src/server/api/users.ts`          | Manajemen akun pengguna (`SUPER_ADMIN`)                                                                                                                            |
+| `src/server/api/ai-maps.ts`        | Analisis kurikulum AI, rekomendasi sekolah terdekat, matching skill, dan polyline rute                                                                             |
 
-### Keamanan: Row Level Security (RLS) & RPC
-- **RLS Aktif:** Semua tabel memiliki RLS aktif untuk memastikan keamanan data multitenant.
-- **Admin RPC (`admin_create_user_with_metadata`):** Stored procedure aman dengan flag `SECURITY DEFINER` untuk memfasilitasi pembuatan akun pengguna baru langsung dari panel admin tanpa merusak sesi autentikasi yang sedang aktif.
+### Aturan isolasi server-only di TanStack Start
 
----
+1. File yang mendeklarasikan `createServerFn(...)` tidak boleh memakai akhiran `.server.ts`, karena route browser mengimpor RPC stub-nya melalui `src/lib/api.functions.ts`.
+2. Modul yang memakai `firebase-admin` atau Node API wajib memakai akhiran `.server.ts` (seperti `src/server/api/context.server.ts` dan `src/server/cache/ttl-cache.server.ts`) dan hanya diimpor secara dinamis di dalam body `.handler(...)`.
+3. Modul AI (`src/lib/gemini.ts`) diimpor secara dinamis di dalam handler `src/server/api/ai-maps.ts` sehingga `@google/genai` dan `firebase-admin` tidak pernah masuk ke bundle client (`dist/client/assets/*.js`).
 
-## 4. Architecture Decision Records (ADRs)
+## Struktur frontend dan manajemen state
 
-### ADR-001: Pemilihan TanStack Router Berbasis File
-- **Status:** Diterima (Accepted)
-- **Konteks:** Diperlukan sistem routing yang sangat fleksibel dengan type-safety ketat untuk menangani rute modular antara Admin dan Guru.
-- **Keputusan:** Menggunakan TanStack Router dengan layout `_authenticated` dan pemisahan eksplisit prefix `app.admin.*` dan `app.guru.*`.
-- **Konsekuensi:** Type error pada URL navigasi dapat terdeteksi langsung saat proses kompilasi TypeScript.
+- **Route guard terautentikasi**: `src/routes/_authenticated/route.tsx` dan `app.index.tsx` mengarahkan pengguna ke workspace `app.admin.*` (`ADMIN` / `SUPER_ADMIN`) atau `app.guru.*` (`GURU`).
+- **Shared hooks dan pemisahan UI**:
+  - `src/hooks/use-me.ts` mengelola query `["me"]` secara terpusat.
+  - `src/hooks/use-pagination.ts` bersama `src/components/app/table-pagination.tsx` membatasi render baris tabel di browser (default 50 baris per halaman dengan opsi 25, 50, dan 100) sementara ekspor Excel dan fitur pilih semua tetap memproses seluruh hasil filter.
+  - Modal form dan modal impor Excel dipisahkan ke `src/components/app/` agar komponen route tetap ringkas.
+- **Konvensi query key TanStack Query**: gunakan query key yang seragam di semua halaman (`["schools-list"]`, `["companies-list"]`, `["guru-internships"]`, `["admin-internships-pending"]`) agar cache client terpakai ulang antar transisi halaman.
 
-### ADR-002: Integrasi PostgreSQL + RLS Supabase
-- **Status:** Diterima (Accepted)
-- **Konteks:** Platform menangani data siswa dan institusi pendidikan yang membutuhkan isolasi data antarsekolah dan auditabilitas.
-- **Keputusan:** Menerapkan Supabase dengan PostgreSQL 15, GoTrue authentication, dan Row Level Security (RLS) di level database.
-- **Konsekuensi:** Keamanan data terjamin bahkan jika query dilakukan langsung dari frontend client.
+## Keamanan, peran, dan optimasi kuota Firestore
 
-### ADR-003: Visualisasi Spasial dengan Google Maps Platform
-- **Status:** Diterima (Accepted)
-- **Konteks:** Admin dan guru membutuhkan visualisasi rute, jarak tempuh, dan analisis lokasi industri optimal untuk penempatan PKT.
-- **Keputusan:** Mengintegrasikan Google Maps JavaScript API dengan marker kustom, clustering, dan kalkulasi jarak geospasial.
+- **Kontrol akses tiga tingkat**:
+  - `requireFirebaseAuth` (`src/integrations/firebase/auth-middleware.ts`) memverifikasi Firebase ID token pada setiap Server Fn privat.
+  - `assertAdminCaller` mewajibkan peran `ADMIN` atau `SUPER_ADMIN`.
+  - `assertSuperAdminCaller` (`src/server/api/shared.ts`) mengizinkan akses manajemen user hanya jika `caller.isSuperAdmin === true`.
+  - `assertNotDemo` menolak seluruh mutasi dari akun demo (`admin@example.com`, `guru@example.com`).
+- **Efisiensi pembacaan Firestore (Spark Plan)**:
+  - **Custom Claims fast-path**: `resolveCallerAccess` di `src/integrations/firebase/firestore-ops.server.ts` membaca `role` dan `schoolId` langsung dari JWT token (`0` Firestore read saat claim sudah tersedia).
+  - **Server TTL cache**: `src/server/cache/ttl-cache.server.ts` menyediakan `getOrFetch` (batas `100` entri, _request coalescing_, dan tidak meng-cache promise yang gagal) untuk data referensi `schools:all`, `companies:all`, `companies:enriched`, `dashboard:*`, dan `perf:*`. Seluruh mutasi memanggil `invalidateServerCaches(...)` dengan prefix terkait.
+  - **Scoping role Guru dan query terbatas**: `getDashboard` dan `computeSchoolPerformance` memakai query `.where("school_id", "==", caller.schoolId)` untuk pengguna non-admin, sedangkan dashboard admin memanggil `listPendingInternships` (`limit(5)`) agar tidak menarik seluruh koleksi saat memuat ringkasan.
 
-### ADR-004: Ingesti Data Massal Client-Side via SheetJS
-- **Status:** Diterima (Accepted)
-- **Konteks:** Sekolah memiliki ribuan baris data siswa dan mitra dalam format Excel (.xlsx/.xls/.csv).
-- **Keputusan:** Melakukan parsing, validasi tipe, deteksi duplikasi NISN/NPSN, dan preview data langsung di browser sebelum batch commit ke Supabase.
-- **Konsekuensi:** Mengurangi beban server dan memberikan validasi instan kepada pengguna secara interaktif.
+## Peta interaktif dan integrasi AI
 
----
+- **Client-only lazy map**: `src/routes/_authenticated/app.admin.recommendations.tsx` memuat `src/components/app/google-maps-view.tsx` lewat `React.lazy` dan guard `isClient` sehingga bundle `leaflet` hanya diunduh di browser saat komponen peta dirender dan tidak dieksekusi saat SSR.
+- **Keamanan API key peta**: kalkulasi polyline rute dan jarak berjalan di server melalui `getGoogleRoutePolylineFn` (terproteksi `requireFirebaseAuth`) menggunakan `process.env.GOOGLE_MAPS_API_KEY`. Jika API key belum tersedia, fungsi mengembalikan hasil kosong secara aman dan komponen peta memakai fallback koordinat dari `src/lib/geo-utils.ts`.
 
-## 5. Panduan Instalasi & Pengembangan Lokal
+## Variabel lingkungan
 
-### Prasyarat
-- Node.js >= 18.0.0 atau Bun >= 1.0.0
-- Akun Supabase (atau Local Supabase CLI)
-- Google Maps API Key dengan library `maps`, `places`, `geometry` aktif
+Simpan seluruh kredensial di `.env` (lokal, diabaikan oleh git) dan di Vercel Environment Variables untuk environment `production` dan `preview`:
 
-### Langkah Instalasi
-```bash
-# 1. Clone repositori
-git clone https://github.com/vokasiflow/vokasiflow-ai.git
-cd vokasiflow-ai
+| Variabel                            | Scope                    | Keterangan                                               |
+| ----------------------------------- | ------------------------ | -------------------------------------------------------- |
+| `VITE_FIREBASE_API_KEY`             | Client & Build           | Web API key Firebase                                     |
+| `VITE_FIREBASE_AUTH_DOMAIN`         | Client & Build           | Auth domain Firebase (misal `<project>.firebaseapp.com`) |
+| `VITE_FIREBASE_PROJECT_ID`          | Client & Server fallback | ID project Firebase (`vokasiflow`)                       |
+| `VITE_FIREBASE_STORAGE_BUCKET`      | Client & Build           | Bucket Firebase Storage                                  |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Client & Build           | Sender ID Firebase                                       |
+| `VITE_FIREBASE_APP_ID`              | Client & Build           | App ID Web Firebase                                      |
+| `FIREBASE_PROJECT_ID`               | Server                   | ID project Firebase Admin SDK                            |
+| `FIREBASE_CLIENT_EMAIL`             | Server                   | Email service account Firebase Admin                     |
+| `FIREBASE_PRIVATE_KEY`              | Server                   | Private key service account Firebase Admin               |
+| `FIREBASE_SERVICE_ACCOUNT_JSON`     | Server (opsional)        | Alternatif JSON service account penuh                    |
+| `GEMINI_API_KEY`                    | Server                   | API key Google Gemini (`@google/genai`)                  |
+| `GOOGLE_MAPS_API_KEY`               | Server                   | API key Google Maps Routes API                           |
+| `VITE_USE_FIREBASE_EMULATOR`        | Dev lokal (opsional)     | Set `"true"` untuk memakai Auth/Firestore emulator       |
+| `FIRESTORE_EMULATOR_HOST`           | Dev lokal (opsional)     | Alamat emulator Firestore lokal                          |
+| `FIREBASE_AUTH_EMULATOR_HOST`       | Dev lokal (opsional)     | Alamat emulator Auth lokal                               |
 
-# 2. Instal dependensi
+## Pengembangan lokal dan verifikasi
+
+```powershell
+# 1. Instal dependensi
 npm install
-# atau menggunakan bun
-bun install
 
-# 3. Salin environment variables
-cp .env.example .env
-
-# 4. Jalankan development server
+# 2. Jalankan server pengembangan lokal
 npm run dev
-```
 
-### Environment Variables (.env)
-```env
-VITE_SUPABASE_URL=https://your-project.supabase.co
-VITE_SUPABASE_ANON_KEY=eyJhbGciOi...
-VITE_GOOGLE_MAPS_API_KEY=AIzaSy...
-```
+# 3. Jalankan unit test (node:test)
+npm run test:unit
 
----
-
-## 6. Build, Testing & Deployment
-
-```bash
-# Type check & linting
+# 4. Verifikasi type safety dan ESLint seluruh repositori
+npx tsc --noEmit
 npm run lint
 
-# Build untuk produksi
+# 5. Build production (Vite client + SSR + Nitro)
 npm run build
 
-# Preview hasil build produksi
-npm run preview
+# 6. Build server Node mandiri dan uji boot dengan flag Node 24/Vercel
+$env:NITRO_PRESET = "node-server"
+npx nitro build
+node --check .output/server/index.mjs
+node --no-experimental-require-module .output/server/index.mjs
 ```
 
-Platform dapat di-deploy secara langsung ke Vercel, Netlify, atau Cloudflare Pages dengan konfigurasi SPA rewrite yang mengarahkan semua rute ke `index.html`.
+Ringkasan pengukuran performa lintas optimasi tersimpan di [PERF.md](file:///c:/Users/SANTO/Vibecoding/vokasiflow-ai/PERF.md).
