@@ -1,63 +1,20 @@
-import { useState, useTransition, type ReactNode, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { Link, useNavigate, useRouterState } from "@tanstack/react-router";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import {
-  Menu,
-  X,
-  Sparkles,
-  LogOut,
-  Search,
-  LayoutDashboard,
-  FileText,
-  Users,
-  GraduationCap,
-  Building2,
-  TrendingUp,
-  Award,
-  UserCog,
-  CalendarCheck,
-  ClipboardList,
-  CheckCircle2,
-  AlertTriangle,
-  Clock,
-  ChevronRight,
-  School,
-  BookOpen,
-  Compass,
-  Briefcase,
-} from "lucide-react";
+import { Menu, X, LogOut, Search, AlertTriangle } from "lucide-react";
 import { signOut as firebaseSignOut } from "firebase/auth";
 import { getFirebaseAuth } from "@/integrations/firebase/client";
-import { getMe, globalSearch, listSchools, updateTeacherProfileFn } from "@/lib/api.functions";
+import { updateTeacherProfileFn } from "@/lib/api.functions";
+import { useMe } from "@/hooks/use-me";
 import { cn } from "@/lib/utils";
 import { toast } from "sonner";
+import { adminNav, guruNav } from "./navigation";
+import { CompleteProfileModal } from "./complete-profile-modal";
+import { GlobalSearchModal } from "./global-search-modal";
 
-export function useMe() {
-  const fetchMe = useServerFn(getMe);
-  return useQuery({ queryKey: ["me"], queryFn: () => fetchMe() });
-}
-
-export const adminNav = [
-  { to: "/app/admin/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/app/admin/recommendations", label: "Smart Matching AI", icon: Compass },
-  { to: "/app/admin/internships", label: "Data Peserta Magang", icon: Briefcase },
-  { to: "/app/admin/students", label: "Data Siswa", icon: Users },
-  { to: "/app/admin/schools", label: "Data Sekolah", icon: School },
-  { to: "/app/admin/companies", label: "PKT", icon: Building2 },
-  { to: "/app/admin/performance", label: "Performa AI", icon: Award },
-  { to: "/app/admin/forecasting", label: "Forecasting AI", icon: TrendingUp },
-  { to: "/app/admin/users", label: "Manajemen User", icon: UserCog, superAdminOnly: true },
-];
-
-export const guruNav = [
-  { to: "/app/guru/dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { to: "/app/guru/students", label: "Data Siswa", icon: Users },
-  { to: "/app/guru/internships", label: "Pengajuan Magang", icon: FileText },
-  { to: "/app/guru/companies", label: "PKT", icon: Building2 },
-  { to: "/app/guru/monitoring", label: "Monitoring & Log", icon: CalendarCheck },
-  { to: "/app/guru/evaluations", label: "Penilaian Magang", icon: Award },
-];
+export { Card, Kpi, StatusBadge, EmptyState, Loading } from "./ui-primitives";
+export { CompleteProfileModal } from "./complete-profile-modal";
 
 export function AppShell({
   children,
@@ -71,10 +28,9 @@ export function AppShell({
   const { data: me } = useMe();
   const [open, setOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [searchDebounced, setSearchDebounced] = useState("");
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [showCompleteProfileModal, setShowCompleteProfileModal] = useState(false);
+  const pendingSyncedRef = useRef(false);
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const pathname = useRouterState({ select: (s) => s.location.pathname });
@@ -95,9 +51,10 @@ export function AppShell({
   }, [isProfileIncomplete]);
 
   useEffect(() => {
-    if (typeof window !== "undefined" && me?.id) {
+    if (typeof window !== "undefined" && me?.id && !pendingSyncedRef.current) {
       const pendingRaw = sessionStorage.getItem("pending_teacher_profile");
       if (pendingRaw) {
+        pendingSyncedRef.current = true;
         try {
           const pending = JSON.parse(pendingRaw);
           sessionStorage.removeItem("pending_teacher_profile");
@@ -118,21 +75,7 @@ export function AppShell({
         }
       }
     }
-  }, [me?.id]);
-
-  const runSearch = useServerFn(globalSearch);
-  const { data: searchResults, isFetching: searchLoading } = useQuery({
-    queryKey: ["global-search", searchDebounced],
-    queryFn: () => runSearch({ data: { q: searchDebounced } }),
-    enabled: searchDebounced.trim().length >= 2,
-  });
-
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      setSearchDebounced(searchQuery);
-    }, 250);
-    return () => clearTimeout(timer);
-  }, [searchQuery]);
+  }, [me?.id, queryClient, updateProfile]);
 
   // Global accessibility keyboard handlers (Escape to close modals/menus, Cmd+K / Ctrl+K to search)
   useEffect(() => {
@@ -141,10 +84,7 @@ export function AppShell({
         e.preventDefault();
         setSearchOpen((prev) => !prev);
       } else if (e.key === "Escape") {
-        if (searchOpen) {
-          setSearchOpen(false);
-          setSearchQuery("");
-        }
+        if (searchOpen) setSearchOpen(false);
         if (userMenuOpen) setUserMenuOpen(false);
         if (open) setOpen(false);
       }
@@ -183,6 +123,9 @@ export function AppShell({
             <img
               src="/vokasi.png"
               alt="Logo Program Vokasi Sekolah"
+              width={32}
+              height={32}
+              decoding="async"
               className="h-8 w-8 shrink-0 object-contain rounded-xl"
             />
             <div>
@@ -431,471 +374,7 @@ export function AppShell({
       ) : null}
 
       {/* Global Search Modal */}
-      {searchOpen ? (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Pencarian Global"
-          className="fixed inset-0 z-50 flex items-start justify-center p-4 pt-16 sm:pt-24 bg-black/50 backdrop-blur-xs animate-in fade-in duration-150"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-border bg-background shadow-2xl overflow-hidden">
-            <div className="flex items-center gap-2 border-b border-border px-4 py-3">
-              <Search className="h-4 w-4 text-muted-foreground" aria-hidden="true" />
-              <input
-                type="search"
-                autoFocus
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                aria-label="Cari siswa, sekolah, atau mitra industri"
-                placeholder="Ketik nama siswa, sekolah, atau perusahaan..."
-                className="w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchOpen(false);
-                  setSearchQuery("");
-                }}
-                aria-label="Tutup dialog pencarian"
-                className="grid h-6 w-6 place-items-center rounded hover:bg-softgray text-muted-foreground focus-visible:ring-2 focus-visible:ring-ai"
-              >
-                <X className="h-4 w-4" aria-hidden="true" />
-              </button>
-            </div>
-
-            <div
-              className="max-h-80 overflow-y-auto p-3 space-y-3"
-              role="region"
-              aria-live="polite"
-            >
-              {searchLoading ? (
-                <p className="text-center py-6 text-xs text-muted-foreground">Mencari...</p>
-              ) : null}
-
-              {!searchLoading && searchQuery.trim().length < 2 ? (
-                <p className="text-center py-6 text-xs text-muted-foreground">
-                  Ketik minimal 2 karakter untuk memulai pencarian.
-                </p>
-              ) : null}
-
-              {!searchLoading &&
-              searchQuery.trim().length >= 2 &&
-              !searchResults?.students.length &&
-              !searchResults?.schools.length &&
-              !searchResults?.companies.length ? (
-                <p className="text-center py-6 text-xs text-muted-foreground">
-                  Tidak ada hasil yang ditemukan untuk "{searchQuery}".
-                </p>
-              ) : null}
-
-              {searchResults?.students.length ? (
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-2 mb-1">
-                    Siswa ({searchResults.students.length})
-                  </p>
-                  <div className="space-y-1">
-                    {searchResults.students.map((s) => (
-                      <Link
-                        key={s.id}
-                        to={me?.role === "ADMIN" ? "/app/admin/students" : "/app/guru/students"}
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSearchQuery("");
-                        }}
-                        className="flex items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-softgray transition-colors"
-                      >
-                        <div>
-                          <span className="font-medium block">{s.name}</span>
-                          <span className="text-muted-foreground text-[11px]">
-                            NIS: {s.student_number} • {s.competency}
-                          </span>
-                        </div>
-                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {searchResults?.schools.length ? (
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-2 mb-1">
-                    Sekolah ({searchResults.schools.length})
-                  </p>
-                  <div className="space-y-1">
-                    {searchResults.schools.map((sc) => (
-                      <Link
-                        key={sc.id}
-                        to="/app/admin/schools"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSearchQuery("");
-                        }}
-                        className="flex items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-softgray transition-colors"
-                      >
-                        <div>
-                          <span className="font-medium block">{sc.name}</span>
-                          <span className="text-muted-foreground text-[11px]">
-                            {sc.city || "Indonesia"}
-                          </span>
-                        </div>
-                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-
-              {searchResults?.companies.length ? (
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground px-2 mb-1">
-                    Perusahaan Mitra ({searchResults.companies.length})
-                  </p>
-                  <div className="space-y-1">
-                    {searchResults.companies.map((c) => (
-                      <Link
-                        key={c.id}
-                        to="/app/admin/companies"
-                        onClick={() => {
-                          setSearchOpen(false);
-                          setSearchQuery("");
-                        }}
-                        className="flex items-center justify-between rounded-lg px-3 py-2 text-xs hover:bg-softgray transition-colors"
-                      >
-                        <div>
-                          <span className="font-medium block">{c.name}</span>
-                          <span className="text-muted-foreground text-[11px]">
-                            {c.city || "Indonesia"}
-                          </span>
-                        </div>
-                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
-                      </Link>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-export function Card({
-  children,
-  className,
-  onClick,
-}: {
-  children: ReactNode;
-  className?: string;
-  onClick?: () => void;
-}) {
-  return (
-    <div
-      onClick={onClick}
-      className={cn(
-        "rounded-2xl border border-border bg-background p-5 shadow-xs transition-shadow hover:shadow-soft",
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
-
-export function Kpi({
-  label,
-  value,
-  hint,
-  icon: Icon,
-  variant = "default",
-}: {
-  label: string;
-  value: string | number;
-  hint?: string;
-  icon?: React.ComponentType<{ className?: string }>;
-  variant?: "default" | "ai" | "good" | "warn";
-}) {
-  return (
-    <Card className="flex flex-col justify-between">
-      <div className="flex items-start justify-between">
-        <p className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground">
-          {label}
-        </p>
-        {Icon ? (
-          <span
-            className={cn(
-              "grid h-8 w-8 place-items-center rounded-xl",
-              variant === "ai" && "bg-ai-soft text-ai",
-              variant === "good" && "bg-good/15 text-good",
-              variant === "warn" && "bg-warn/15 text-warn",
-              variant === "default" && "bg-softgray text-muted-foreground",
-            )}
-          >
-            <Icon className="h-4 w-4" />
-          </span>
-        ) : null}
-      </div>
-      <div className="mt-3">
-        <p className="font-display text-3xl font-extrabold tracking-tight">{value}</p>
-        {hint ? <p className="mt-1 text-[12px] text-muted-foreground">{hint}</p> : null}
-      </div>
-    </Card>
-  );
-}
-
-const statusStyles: Record<string, { label: string; className: string }> = {
-  DRAFT: { label: "Draft", className: "bg-softgray text-muted-foreground" },
-  SUBMITTED: { label: "Diajukan", className: "bg-warn/20 text-warn font-semibold" },
-  APPROVED: { label: "Disetujui", className: "bg-good/15 text-good font-semibold" },
-  ACTIVE: { label: "Aktif Magang", className: "bg-ai-soft text-ai font-semibold" },
-  COMPLETED: { label: "Selesai", className: "bg-good/20 text-good font-semibold" },
-  REJECTED: { label: "Ditolak", className: "bg-destructive/15 text-destructive font-semibold" },
-  CANCELLED: { label: "Dibatalkan", className: "bg-softgray text-muted-foreground" },
-  PRESENT: { label: "Hadir", className: "bg-good/20 text-good" },
-  LATE: { label: "Terlambat", className: "bg-warn/20 text-warn" },
-  ABSENT: { label: "Alpa", className: "bg-destructive/20 text-destructive" },
-  EXCUSED: { label: "Izin / Sakit", className: "bg-ai-soft text-ai" },
-  INACTIVE: { label: "Non-Aktif", className: "bg-softgray text-muted-foreground" },
-};
-
-export function StatusBadge({ status }: { status: string }) {
-  const info = statusStyles[status] ?? {
-    label: status,
-    className: "bg-softgray text-foreground",
-  };
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-none",
-        info.className,
-      )}
-    >
-      {info.label}
-    </span>
-  );
-}
-
-export function EmptyState({
-  icon: Icon,
-  title,
-  description,
-  action,
-}: {
-  icon?: React.ComponentType<{ className?: string }>;
-  title: string;
-  description?: string;
-  action?: ReactNode;
-}) {
-  return (
-    <div className="rounded-2xl border border-dashed border-border p-10 text-center flex flex-col items-center justify-center">
-      {Icon ? (
-        <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-2xl bg-muted/60 text-muted-foreground">
-          <Icon className="h-5 w-5" />
-        </div>
-      ) : null}
-      <p className="text-sm font-semibold">{title}</p>
-      {description ? (
-        <p className="mt-1 text-xs text-muted-foreground max-w-sm">{description}</p>
-      ) : null}
-      {action ? <div className="mt-4">{action}</div> : null}
-    </div>
-  );
-}
-
-export function Loading({ count = 3 }: { count?: number }) {
-  return (
-    <div className="grid gap-3">
-      {Array.from({ length: count }).map((_, i) => (
-        <div key={i} className="h-20 animate-pulse rounded-2xl bg-softgray/80" />
-      ))}
-    </div>
-  );
-}
-
-export function CompleteProfileModal({
-  me,
-  onClose,
-}: {
-  me:
-    | {
-        name?: string | null;
-        schoolId?: string | null;
-        position?: string | null;
-        phone?: string | null;
-        email?: string | null;
-      }
-    | null
-    | undefined;
-  onClose: () => void;
-}) {
-  const queryClient = useQueryClient();
-  const fetchSchools = useServerFn(listSchools);
-  const updateProfile = useServerFn(updateTeacherProfileFn);
-
-  const { data: schools } = useQuery({
-    queryKey: ["schools-list"],
-    queryFn: () => fetchSchools(),
-  });
-
-  const [name, setName] = useState(me?.name || "");
-  const [schoolId, setSchoolId] = useState(me?.schoolId || "");
-  const [position, setPosition] = useState(me?.position || "Guru Pembimbing Magang");
-  const [phone, setPhone] = useState(me?.phone || "");
-  const [email, setEmail] = useState(me?.email || "");
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setError(null);
-    const selSchool = schoolId || (schools?.[0]?.id ?? "");
-
-    if (!name.trim() || !selSchool || !position.trim() || !phone.trim() || !email.trim()) {
-      setError("Semua bidang bertanda wajib diisi.");
-      return;
-    }
-
-    setLoading(true);
-    try {
-      await updateProfile({
-        data: {
-          name: name.trim(),
-          schoolId: selSchool,
-          position: position.trim(),
-          phone: phone.trim(),
-          email: email.trim(),
-        },
-      });
-      toast.success("Profil Guru berhasil dilengkapi!");
-      queryClient.invalidateQueries({ queryKey: ["me"] });
-      onClose();
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Gagal menyimpan data profil guru.";
-      setError(msg);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  return (
-    <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="complete-profile-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
-    >
-      <div className="w-full max-w-md rounded-3xl border border-border bg-background p-6 shadow-2xl animate-in fade-in zoom-in duration-200">
-        <div className="flex items-center gap-3 mb-4">
-          <div
-            aria-hidden="true"
-            className="grid h-10 w-10 place-items-center rounded-2xl bg-ai-soft text-ai"
-          >
-            <UserCog className="h-5 w-5" />
-          </div>
-          <div>
-            <h3 id="complete-profile-title" className="font-display text-lg font-bold">
-              Lengkapi Data Profil Guru
-            </h3>
-            <p className="text-xs text-muted-foreground">
-              Silakan lengkapi data resmi Anda untuk mulai mengelola magang siswa.
-            </p>
-          </div>
-        </div>
-
-        <form onSubmit={handleSubmit} className="grid gap-3 text-xs">
-          <label className="grid gap-1 font-medium">
-            Nama Lengkap &amp; Gelar <span className="text-destructive">*</span>
-            <input
-              type="text"
-              required
-              aria-required="true"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="Drs. Budi Santoso, M.Pd."
-              className="rounded-xl border border-border bg-background px-3 py-2 outline-none focus:border-ai focus-visible:ring-2 focus-visible:ring-ai"
-            />
-          </label>
-
-          <label className="grid gap-1 font-medium">
-            Asal Sekolah Mitra <span className="text-destructive">*</span>
-            <select
-              required
-              aria-required="true"
-              value={schoolId}
-              onChange={(e) => setSchoolId(e.target.value)}
-              className="rounded-xl border border-border bg-background px-3 py-2 outline-none focus:border-ai focus-visible:ring-2 focus-visible:ring-ai font-medium"
-            >
-              <option value="">-- Pilih Sekolah Mitra --</option>
-              {(schools ?? []).map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name} ({s.city})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="grid gap-1 font-medium">
-            Jabatan / Peran di Sekolah <span className="text-destructive">*</span>
-            <input
-              type="text"
-              required
-              aria-required="true"
-              value={position}
-              onChange={(e) => setPosition(e.target.value)}
-              placeholder="misal: Guru Pembimbing Magang / Kaprog"
-              className="rounded-xl border border-border bg-background px-3 py-2 outline-none focus:border-ai focus-visible:ring-2 focus-visible:ring-ai"
-            />
-          </label>
-
-          <label className="grid gap-1 font-medium">
-            Nomor Telepon (WhatsApp &amp; Telegram) <span className="text-destructive">*</span>
-            <input
-              type="tel"
-              required
-              aria-required="true"
-              value={phone}
-              onChange={(e) => setPhone(e.target.value)}
-              placeholder="081234567890"
-              className="rounded-xl border border-border bg-background px-3 py-2 outline-none focus:border-ai focus-visible:ring-2 focus-visible:ring-ai"
-            />
-          </label>
-
-          <label className="grid gap-1 font-medium">
-            Email Sekolah / Resmi <span className="text-destructive">*</span>
-            <input
-              type="email"
-              required
-              aria-required="true"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              placeholder="guru@smk.sch.id"
-              className="rounded-xl border border-border bg-background px-3 py-2 outline-none focus:border-ai focus-visible:ring-2 focus-visible:ring-ai"
-            />
-          </label>
-
-          {error ? (
-            <div
-              role="alert"
-              aria-live="assertive"
-              className="rounded-xl bg-destructive/10 p-2.5 text-xs text-destructive font-medium"
-            >
-              {error}
-            </div>
-          ) : null}
-
-          <div className="mt-3 flex justify-end gap-2">
-            <button
-              type="submit"
-              disabled={loading}
-              className="w-full rounded-xl bg-primary px-4 py-2.5 font-bold text-primary-foreground hover:opacity-90 transition-opacity disabled:opacity-50 cursor-pointer focus-visible:ring-2 focus-visible:ring-ai"
-            >
-              {loading ? "Menyimpan Data..." : "Simpan Data Guru"}
-            </button>
-          </div>
-        </form>
-      </div>
+      <GlobalSearchModal open={searchOpen} onClose={() => setSearchOpen(false)} isAdmin={isAdmin} />
     </div>
   );
 }

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -11,14 +11,12 @@ import {
   bulkDeleteInternships,
   importInternshipsBulk,
   listSchools,
-  listCompanies,
 } from "@/lib/api.functions";
 import {
   Search,
   Plus,
   Edit2,
   Trash2,
-  X,
   FileSpreadsheet,
   Download,
   Building2,
@@ -38,6 +36,9 @@ import {
   type InternshipImportItem,
 } from "@/components/app/internship-excel-import-modal";
 import { exportInternshipsToExcel } from "@/lib/internship-excel.utils";
+import { TablePagination } from "@/components/app/table-pagination";
+import { usePagination } from "@/hooks/use-pagination";
+import { InternshipFormModal } from "@/components/app/internship-form-modal";
 
 export const Route = createFileRoute("/_authenticated/app/admin/internships")({
   head: () => ({
@@ -85,7 +86,6 @@ function AdminInternshipsPage() {
   const bulkDeleteInternshipsFn = useServerFn(bulkDeleteInternships);
   const importBulkFn = useServerFn(importInternshipsBulk);
   const fetchSchools = useServerFn(listSchools);
-  const fetchCompanies = useServerFn(listCompanies);
 
   const [search, setSearch] = useState("");
   const [selectedBatch, setSelectedBatch] = useState("ALL");
@@ -129,13 +129,8 @@ function AdminInternshipsPage() {
     queryFn: () => fetchSchools(),
   });
 
-  const { data: companiesData } = useQuery({
-    queryKey: ["companies-list"],
-    queryFn: () => fetchCompanies(),
-  });
-
   const saveMutation = useMutation({
-    mutationFn: async (payload: any) => {
+    mutationFn: async (payload: NonNullable<Parameters<typeof saveParticipantFn>[0]>["data"]) => {
       return saveParticipantFn({ data: payload });
     },
     onSuccess: () => {
@@ -155,7 +150,9 @@ function AdminInternshipsPage() {
 
   const bulkImportMutation = useMutation({
     mutationFn: async (params: { items: InternshipImportItem[]; upsert: boolean }) => {
-      return importBulkFn({ data: params as any });
+      return importBulkFn({
+        data: params as unknown as NonNullable<Parameters<typeof importBulkFn>[0]>["data"],
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-internships"] });
@@ -294,7 +291,10 @@ function AdminInternshipsPage() {
     });
   }
 
-  const allItems: InternshipParticipantItem[] = (internships ?? []) as any[];
+  const allItems: InternshipParticipantItem[] = useMemo(
+    () => (internships ?? []) as unknown as InternshipParticipantItem[],
+    [internships],
+  );
 
   // Dynamic filter options
   const batchList: string[] = Array.from(
@@ -308,52 +308,73 @@ function AdminInternshipsPage() {
   );
   const statusList = ["Peserta Baru", "Peserta Pengganti", "Aktif Magang", "Selesai", "Mundur"];
 
-  const filteredItems = allItems.filter((i) => {
-    if (!i) return false;
-    const q = (search || "").toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      (i.student_name || "").toLowerCase().includes(q) ||
-      (i.training_center || "").toLowerCase().includes(q) ||
-      (i.batch_no || "").toLowerCase().includes(q) ||
-      (i.target_pkt || "").toLowerCase().includes(q) ||
-      (i.jobdesk || "").toLowerCase().includes(q) ||
-      (i.city || "").toLowerCase().includes(q) ||
-      (i.mentor || "").toLowerCase().includes(q) ||
-      (i.email || "").toLowerCase().includes(q) ||
-      (i.phone || "").toLowerCase().includes(q);
+  const filteredItems = useMemo(
+    () =>
+      allItems.filter((i) => {
+        if (!i) return false;
+        const q = (search || "").toLowerCase().trim();
+        const matchesSearch =
+          !q ||
+          (i.student_name || "").toLowerCase().includes(q) ||
+          (i.training_center || "").toLowerCase().includes(q) ||
+          (i.batch_no || "").toLowerCase().includes(q) ||
+          (i.target_pkt || "").toLowerCase().includes(q) ||
+          (i.jobdesk || "").toLowerCase().includes(q) ||
+          (i.city || "").toLowerCase().includes(q) ||
+          (i.mentor || "").toLowerCase().includes(q) ||
+          (i.email || "").toLowerCase().includes(q) ||
+          (i.phone || "").toLowerCase().includes(q);
 
-    const matchesBatch = selectedBatch === "ALL" || i.batch_no === selectedBatch;
-    const matchesPkt = selectedTargetPkt === "ALL" || i.target_pkt === selectedTargetPkt;
-    const matchesJobdesk = selectedJobdesk === "ALL" || i.jobdesk === selectedJobdesk;
-    const matchesStatus =
-      selectedStatus === "ALL" ||
-      (() => {
-        const itemSt = (i.internship_status || "Peserta Baru").toLowerCase().trim();
-        const filterSt = selectedStatus.toLowerCase().trim();
-        if (filterSt.includes("pengganti")) {
-          return itemSt.includes("pengganti") || itemSt.includes("ganti") || itemSt === "pp";
-        }
-        if (filterSt.includes("baru")) {
-          return (
-            itemSt.includes("baru") ||
-            itemSt === "pb" ||
-            (!itemSt.includes("pengganti") &&
-              !itemSt.includes("ganti") &&
-              !itemSt.includes("selesai") &&
-              !itemSt.includes("mundur") &&
-              itemSt !== "pp")
-          );
-        }
-        if (filterSt.includes("selesai")) return itemSt.includes("selesai");
-        if (filterSt.includes("mundur"))
-          return itemSt.includes("mundur") || itemSt.includes("keluar");
-        if (filterSt.includes("aktif")) return itemSt.includes("aktif");
-        return itemSt === filterSt;
-      })();
+        const matchesBatch = selectedBatch === "ALL" || i.batch_no === selectedBatch;
+        const matchesPkt = selectedTargetPkt === "ALL" || i.target_pkt === selectedTargetPkt;
+        const matchesJobdesk = selectedJobdesk === "ALL" || i.jobdesk === selectedJobdesk;
+        const matchesStatus =
+          selectedStatus === "ALL" ||
+          (() => {
+            const itemSt = (i.internship_status || "Peserta Baru").toLowerCase().trim();
+            const filterSt = selectedStatus.toLowerCase().trim();
+            if (filterSt.includes("pengganti")) {
+              return itemSt.includes("pengganti") || itemSt.includes("ganti") || itemSt === "pp";
+            }
+            if (filterSt.includes("baru")) {
+              return (
+                itemSt.includes("baru") ||
+                itemSt === "pb" ||
+                (!itemSt.includes("pengganti") &&
+                  !itemSt.includes("ganti") &&
+                  !itemSt.includes("selesai") &&
+                  !itemSt.includes("mundur") &&
+                  itemSt !== "pp")
+              );
+            }
+            if (filterSt.includes("selesai")) return itemSt.includes("selesai");
+            if (filterSt.includes("mundur"))
+              return itemSt.includes("mundur") || itemSt.includes("keluar");
+            if (filterSt.includes("aktif")) return itemSt.includes("aktif");
+            return itemSt === filterSt;
+          })();
 
-    return matchesSearch && matchesBatch && matchesPkt && matchesJobdesk && matchesStatus;
-  });
+        return matchesSearch && matchesBatch && matchesPkt && matchesJobdesk && matchesStatus;
+      }),
+    [allItems, search, selectedBatch, selectedTargetPkt, selectedJobdesk, selectedStatus],
+  );
+
+  const {
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalItems,
+    totalPages,
+    startIndex,
+    endIndex,
+    paginatedItems,
+    resetPage,
+  } = usePagination(filteredItems, 50);
+
+  useEffect(() => {
+    resetPage();
+  }, [search, selectedBatch, selectedTargetPkt, selectedJobdesk, selectedStatus, resetPage]);
 
   const allFilteredSelected =
     filteredItems.length > 0 && filteredItems.every((item) => selectedIds.has(item.id));
@@ -430,9 +451,10 @@ function AdminInternshipsPage() {
       await exportInternshipsToExcel(exportData);
       toast.dismiss(toastId);
       toast.success("File Excel berhasil diunduh.");
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.dismiss(toastId);
-      toast.error(`Gagal mengekspor data: ${err?.message || "Kesalahan tidak terduga"}`);
+      const msg = err instanceof Error ? err.message : "Kesalahan tidak terduga";
+      toast.error(`Gagal mengekspor data: ${msg}`);
     }
   }
 
@@ -728,7 +750,7 @@ function AdminInternshipsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {filteredItems.map((item) => {
+                    {paginatedItems.map((item) => {
                       const isSelected = selectedIds.has(item.id);
                       return (
                         <tr
@@ -851,6 +873,17 @@ function AdminInternshipsPage() {
                   </tbody>
                 </table>
               </div>
+              <TablePagination
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                pageSize={pageSize}
+                startIndex={startIndex}
+                endIndex={endIndex}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="peserta magang"
+              />
             </Card>
           ) : (
             <EmptyState
@@ -876,205 +909,39 @@ function AdminInternshipsPage() {
       </div>
 
       {/* Tambah / Edit Modal */}
-      {modalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-2xl rounded-3xl border border-border bg-background p-6 shadow-2xl space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h2 className="text-base font-bold tracking-tight text-foreground">
-                {editingItem ? "Edit Data Peserta Magang" : "Tambah Peserta Magang Baru"}
-              </h2>
-              <button
-                type="button"
-                onClick={closeModal}
-                className="grid h-8 w-8 place-items-center rounded-lg hover:bg-softgray text-muted-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Batch No *</label>
-                  <input
-                    type="text"
-                    required
-                    value={batchNo}
-                    onChange={(e) => setBatchNo(e.target.value)}
-                    placeholder="Contoh: Intra 3 / Intra 4 / 47"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Training Center (Sekolah) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={trainingCenter}
-                    onChange={(e) => setTrainingCenter(e.target.value)}
-                    placeholder="Contoh: SMK Negeri 1 Gorontalo"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Nama Peserta *</label>
-                  <input
-                    type="text"
-                    required
-                    value={studentName}
-                    onChange={(e) => setStudentName(e.target.value)}
-                    placeholder="Nama lengkap peserta magang"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Pendamping</label>
-                  <input
-                    type="text"
-                    value={mentor}
-                    onChange={(e) => setMentor(e.target.value)}
-                    placeholder="Contoh: Aldi / Richie"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Kabupaten / Domisili
-                  </label>
-                  <input
-                    type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    placeholder="Contoh: Kota Gorontalo"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Kemampuan Mengemudi
-                  </label>
-                  <input
-                    type="text"
-                    value={drivingSkill}
-                    onChange={(e) => setDrivingSkill(e.target.value)}
-                    placeholder="Siswa Aktif / Bisa R4 / SIM C"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Status Siswa</label>
-                  <select
-                    value={studentStatus}
-                    onChange={(e) => setStudentStatus(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="Siswa Aktif">Siswa Aktif</option>
-                    <option value="Kelas XI">Kelas XI</option>
-                    <option value="Kelas XII">Kelas XII</option>
-                    <option value="Alumni">Alumni</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Target PKT *</label>
-                  <input
-                    type="text"
-                    required
-                    value={targetPkt}
-                    onChange={(e) => setTargetPkt(e.target.value)}
-                    placeholder="Contoh: SSI - Palu / AND - Bali"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Jobdesk</label>
-                  <input
-                    type="text"
-                    value={jobdesk}
-                    onChange={(e) => setJobdesk(e.target.value)}
-                    placeholder="Contoh: CPC / ATM / FLM"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Bulan Penempatan</label>
-                  <input
-                    type="text"
-                    value={placementMonth}
-                    onChange={(e) => setPlacementMonth(e.target.value)}
-                    placeholder="Contoh: 02 Januari 2025"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Email</label>
-                  <input
-                    type="text"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value.replace(/ı/g, "i").replace(/İ/g, "I"))}
-                    placeholder="peserta@email.com"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Nomor WA</label>
-                  <input
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="0813..."
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Status Magang</label>
-                  <select
-                    value={internshipStatus}
-                    onChange={(e) => setInternshipStatus(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="Peserta Baru">Peserta Baru</option>
-                    <option value="Peserta Pengganti">Peserta Pengganti</option>
-                    <option value="Aktif Magang">Aktif Magang</option>
-                    <option value="Selesai">Selesai</option>
-                    <option value="Mundur">Mundur</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-3 border-t border-border">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-softgray transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveMutation.isPending}
-                  className="rounded-xl bg-primary text-primary-foreground px-5 py-2 text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
-                >
-                  {saveMutation.isPending ? "Menyimpan..." : "Simpan Peserta Magang"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+      <InternshipFormModal
+        open={modalOpen}
+        isEditing={Boolean(editingItem)}
+        isPending={saveMutation.isPending}
+        batchNo={batchNo}
+        setBatchNo={setBatchNo}
+        trainingCenter={trainingCenter}
+        setTrainingCenter={setTrainingCenter}
+        studentName={studentName}
+        setStudentName={setStudentName}
+        mentor={mentor}
+        setMentor={setMentor}
+        city={city}
+        setCity={setCity}
+        drivingSkill={drivingSkill}
+        setDrivingSkill={setDrivingSkill}
+        studentStatus={studentStatus}
+        setStudentStatus={setStudentStatus}
+        targetPkt={targetPkt}
+        setTargetPkt={setTargetPkt}
+        jobdesk={jobdesk}
+        setJobdesk={setJobdesk}
+        placementMonth={placementMonth}
+        setPlacementMonth={setPlacementMonth}
+        email={email}
+        setEmail={setEmail}
+        phone={phone}
+        setPhone={setPhone}
+        internshipStatus={internshipStatus}
+        setInternshipStatus={setInternshipStatus}
+        onClose={closeModal}
+        onSubmit={handleSubmit}
+      />
 
       {/* Import Modal */}
       <InternshipExcelImportModal

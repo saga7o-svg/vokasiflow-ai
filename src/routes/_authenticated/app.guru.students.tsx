@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { AppShell, Card, StatusBadge, Loading, EmptyState, useMe } from "@/components/app/shell";
+import { AppShell, Card, StatusBadge, Loading, EmptyState } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 import { listStudents, saveStudent } from "@/lib/api.functions";
 import {
   Search,
@@ -18,6 +19,8 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { exportStudentsToExcel } from "@/lib/student-excel.utils";
+import { TablePagination } from "@/components/app/table-pagination";
+import { usePagination } from "@/hooks/use-pagination";
 
 export const Route = createFileRoute("/_authenticated/app/guru/students")({
   head: () => ({
@@ -40,6 +43,17 @@ interface StudentItem {
   email: string | null;
   competency: string;
   status: string;
+  batch_id?: string | null;
+  mentor?: string | null;
+  city?: string | null;
+  program_status?: string | null;
+  talent_pool_year?: string | null;
+  driving_r4?: string | null;
+  sim_a?: string | null;
+  sim_c?: string | null;
+  theory_score?: string | null;
+  interview_score?: string | null;
+  graduation_status?: string | null;
 }
 
 function GuruStudentsPage() {
@@ -176,16 +190,38 @@ function GuruStudentsPage() {
 
   const competenciesList = Array.from(new Set((students ?? []).map((s) => s.competency)));
 
-  const filteredStudents = (students ?? []).filter((s) => {
-    const matchesSearch =
-      s.name.toLowerCase().includes(search.toLowerCase()) ||
-      s.student_number.toLowerCase().includes(search.toLowerCase()) ||
-      s.competency.toLowerCase().includes(search.toLowerCase());
+  const filteredStudents = useMemo(
+    () =>
+      (students ?? []).filter((s) => {
+        const matchesSearch =
+          s.name.toLowerCase().includes(search.toLowerCase()) ||
+          s.student_number.toLowerCase().includes(search.toLowerCase()) ||
+          s.competency.toLowerCase().includes(search.toLowerCase());
 
-    const matchesCompetency = selectedCompetency === "ALL" || s.competency === selectedCompetency;
+        const matchesCompetency =
+          selectedCompetency === "ALL" || s.competency === selectedCompetency;
 
-    return matchesSearch && matchesCompetency;
-  });
+        return matchesSearch && matchesCompetency;
+      }),
+    [students, search, selectedCompetency],
+  );
+
+  const {
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalItems,
+    totalPages,
+    startIndex,
+    endIndex,
+    paginatedItems: paginatedStudents,
+    resetPage,
+  } = usePagination(filteredStudents, 50);
+
+  useEffect(() => {
+    resetPage();
+  }, [search, selectedCompetency, resetPage]);
 
   async function handleExportExcel() {
     if (filteredStudents.length === 0) {
@@ -194,7 +230,7 @@ function GuruStudentsPage() {
     }
     const toastId = toast.loading(`Mengekspor ${filteredStudents.length} data siswa...`);
     try {
-      const exportData = filteredStudents.map((s: any) => ({
+      const exportData = filteredStudents.map((s) => ({
         batch_id: s.batch_id || "Batch 01",
         school_name: me?.schoolName || "-",
         name: s.name,
@@ -273,7 +309,7 @@ function GuruStudentsPage() {
               className="rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
             >
               <option value="ALL">Semua Jurusan / Kompetensi</option>
-              {competenciesList.map((comp: any) => (
+              {competenciesList.map((comp) => (
                 <option key={String(comp)} value={String(comp)}>
                   {String(comp)}
                 </option>
@@ -307,7 +343,7 @@ function GuruStudentsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {filteredStudents.map((s) => (
+                    {paginatedStudents.map((s) => (
                       <tr key={s.id} className="hover:bg-softgray/30 transition-colors">
                         <td className="px-4 py-3.5">
                           <span className="font-bold text-foreground block text-sm">{s.name}</span>
@@ -345,6 +381,17 @@ function GuruStudentsPage() {
                   </tbody>
                 </table>
               </div>
+              <TablePagination
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                pageSize={pageSize}
+                startIndex={startIndex}
+                endIndex={endIndex}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="siswa"
+              />
             </Card>
           ) : (
             <EmptyState

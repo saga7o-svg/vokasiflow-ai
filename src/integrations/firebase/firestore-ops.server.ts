@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Auth } from "firebase-admin/auth";
 import type { Firestore } from "firebase-admin/firestore";
+import { getOrFetch } from "@/server/cache/ttl-cache.server";
 import {
   commitInBatches,
   evaluationDocId,
@@ -8,6 +9,21 @@ import {
   type AppRole,
   type BatchOp,
 } from "./firestore-helpers";
+
+const readCounters = new Map<string, number>();
+
+export function recordFirestoreReads(tag: string, count: number): void {
+  if (count <= 0) return;
+  readCounters.set(tag, (readCounters.get(tag) ?? 0) + count);
+}
+
+export function getFirestoreReadStats(): Record<string, number> {
+  return Object.fromEntries(readCounters.entries());
+}
+
+export function resetFirestoreReadStats(): void {
+  readCounters.clear();
+}
 
 export interface CallerAccess {
   uid: string;
@@ -42,6 +58,7 @@ export async function fetchAllDocs<T extends Record<string, unknown>>(
   collectionName: string,
 ): Promise<Array<T & { id: string }>> {
   const snap = await db.collection(collectionName).get();
+  recordFirestoreReads(`fetchAllDocs:${collectionName}`, snap.size || 1);
   return snap.docs.map((doc) => ({
     ...(doc.data() as T),
     id: doc.id,
@@ -63,6 +80,7 @@ export async function fetchDocsByIds<T extends Record<string, unknown>>(
     const slice = uniqueIds.slice(i, i + 100);
     const refs = slice.map((id) => db.collection(collectionName).doc(id));
     const snaps = await db.getAll(...refs);
+    recordFirestoreReads(`fetchDocsByIds:${collectionName}`, slice.length);
     for (const snap of snaps) {
       if (snap.exists) {
         result.set(snap.id, {
@@ -90,6 +108,7 @@ export async function queryInChunks<T extends Record<string, unknown>>(
   for (let i = 0; i < uniqueVals.length; i += 30) {
     const chunk = uniqueVals.slice(i, i + 30);
     const snap = await db.collection(collectionName).where(field, "in", chunk).get();
+    recordFirestoreReads(`queryInChunks:${collectionName}`, snap.size || 1);
     for (const doc of snap.docs) {
       results.push({
         ...(doc.data() as T),
@@ -171,11 +190,36 @@ export async function resolveCallerAccess(
   claims?: Record<string, unknown>,
 ): Promise<CallerAccess> {
   const claimEmail = typeof claims?.["email"] === "string" ? (claims["email"] as string) : "";
-  const claimRole = typeof claims?.["role"] === "string" ? (claims["role"] as string) : "";
+  const claimRoleRaw = typeof claims?.["role"] === "string" ? (claims["role"] as string) : "";
+  const claimRole = claimRoleRaw.toUpperCase();
   const claimSchoolId =
-    typeof claims?.["schoolId"] === "string" ? (claims["schoolId"] as string) : null;
+    typeof claims?.["schoolId"] === "string" && (claims["schoolId"] as string).length > 0
+      ? (claims["schoolId"] as string)
+      : null;
+
+  const claimIsSuperAdmin =
+    claims?.["isSuperAdmin"] === true ||
+    claimRole === "SUPER_ADMIN" ||
+    isSuperAdminEmailValue(claimEmail);
+  const claimIsAdmin = claimIsSuperAdmin || claimRole === "ADMIN";
+  const claimIsDemo = claims?.["isDemo"] === true || isDemoEmailValue(claimEmail);
+
+  // Fast-path: trust verified Firebase Custom Claims when role & tenant scope are present,
+  // avoiding 1 profiles/{uid} read on every RPC call.
+  if (claimIsAdmin || (claimRole === "GURU" && claimSchoolId !== null)) {
+    return {
+      uid: userId,
+      email: claimEmail,
+      role: claimIsSuperAdmin ? "SUPER_ADMIN" : claimIsAdmin ? "ADMIN" : "GURU",
+      isAdmin: claimIsAdmin,
+      isSuperAdmin: claimIsSuperAdmin,
+      isDemo: claimIsDemo,
+      schoolId: claimIsAdmin ? null : claimSchoolId,
+    };
+  }
 
   const profSnap = await db.collection("profiles").doc(userId).get();
+  recordFirestoreReads("resolveCallerAccess:profileFallback", 1);
   const prof = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
 
   const email = (typeof prof?.["email"] === "string" && prof["email"]) || claimEmail || "";
@@ -184,12 +228,10 @@ export async function resolveCallerAccess(
   const isDemoAdmin = email.toLowerCase().trim() === "admin@example.com";
 
   const storedRole = typeof prof?.["role"] === "string" ? prof["role"].toUpperCase() : "";
-  const resolvedClaimRole = claimRole.toUpperCase();
   const hasAdminFlag =
     storedRole === "ADMIN" ||
     storedRole === "SUPER_ADMIN" ||
-    resolvedClaimRole === "ADMIN" ||
-    resolvedClaimRole === "SUPER_ADMIN" ||
+    claimIsAdmin ||
     isDemoAdmin ||
     isSuperAdmin;
 
@@ -556,86 +598,145 @@ export async function computeSchoolPerformance(
   db: Firestore,
   scope: { isAdmin: boolean; schoolId: string | null },
 ) {
-  const [schools, students, internships, evaluations] = await Promise.all([
-    fetchAllDocs<{ name?: string; city?: string | null }>(db, "schools"),
-    fetchAllDocs<{ school_id?: string | null }>(db, "students"),
-    fetchAllDocs<{ school_id?: string | null; status?: string }>(db, "internships"),
-    fetchAllDocs<{
+  const cacheKey = scope.isAdmin
+    ? "performance:admin"
+    : `performance:school:${scope.schoolId ?? "none"}`;
+  return getOrFetch(cacheKey, 120_000, async () => {
+    let scopedSchools: Array<{ id: string; name?: string; city?: string | null }> = [];
+    let students: Array<{ id: string; school_id?: string | null }> = [];
+    let internships: Array<{ id: string; school_id?: string | null; status?: string }> = [];
+    let evaluations: Array<{
+      id: string;
       internship_id?: string;
       final_score?: number;
       attendance_score?: number;
       discipline_score?: number;
-    }>(db, "evaluations"),
-  ]);
+    }> = [];
 
-  const scopedSchools = scope.isAdmin
-    ? schools
-    : schools.filter((s) => scope.schoolId && s.id === scope.schoolId);
+    if (scope.isAdmin) {
+      const [schools, allStudents, allInternships, allEvaluations] = await Promise.all([
+        getOrFetch("schools:all", 180_000, () =>
+          fetchAllDocs<{ name?: string; city?: string | null }>(db, "schools"),
+        ),
+        fetchAllDocs<{ school_id?: string | null }>(db, "students"),
+        fetchAllDocs<{ school_id?: string | null; status?: string }>(db, "internships"),
+        fetchAllDocs<{
+          internship_id?: string;
+          final_score?: number;
+          attendance_score?: number;
+          discipline_score?: number;
+        }>(db, "evaluations"),
+      ]);
+      scopedSchools = schools;
+      students = allStudents;
+      internships = allInternships;
+      evaluations = allEvaluations;
+    } else if (scope.schoolId) {
+      const targetSchoolId = scope.schoolId;
+      const [schoolSnap, stuSnap, intSnap] = await Promise.all([
+        db.collection("schools").doc(targetSchoolId).get(),
+        db.collection("students").where("school_id", "==", targetSchoolId).get(),
+        db.collection("internships").where("school_id", "==", targetSchoolId).get(),
+      ]);
+      recordFirestoreReads(
+        "performance:scopedSchool",
+        1 + (stuSnap.size || 1) + (intSnap.size || 1),
+      );
 
-  const internshipSchoolMap = new Map<string, string>();
-  for (const i of internships) {
-    if (i.school_id) internshipSchoolMap.set(i.id, i.school_id);
-  }
+      if (schoolSnap.exists) {
+        scopedSchools = [
+          {
+            ...(schoolSnap.data() as { name?: string; city?: string | null }),
+            id: schoolSnap.id,
+          },
+        ];
+      }
+      students = stuSnap.docs.map((d) => ({
+        ...(d.data() as { school_id?: string | null }),
+        id: d.id,
+      }));
+      internships = intSnap.docs.map((d) => ({
+        ...(d.data() as { school_id?: string | null; status?: string }),
+        id: d.id,
+      }));
+      evaluations = await queryInChunks<{
+        internship_id?: string;
+        final_score?: number;
+        attendance_score?: number;
+        discipline_score?: number;
+      }>(
+        db,
+        "evaluations",
+        "internship_id",
+        internships.map((i) => i.id),
+      );
+    }
 
-  const evalBySchool = new Map<
-    string,
-    { finalSum: number; attSum: number; discSum: number; count: number }
-  >();
-  for (const ev of evaluations) {
-    const sId = ev.internship_id ? internshipSchoolMap.get(ev.internship_id) : undefined;
-    if (!sId) continue;
-    const acc = evalBySchool.get(sId) ?? { finalSum: 0, attSum: 0, discSum: 0, count: 0 };
-    acc.finalSum += Number(ev.final_score ?? 0);
-    acc.attSum += Number(ev.attendance_score ?? 0);
-    acc.discSum += Number(ev.discipline_score ?? 0);
-    acc.count += 1;
-    evalBySchool.set(sId, acc);
-  }
+    const internshipSchoolMap = new Map<string, string>();
+    for (const i of internships) {
+      if (i.school_id) internshipSchoolMap.set(i.id, i.school_id);
+    }
 
-  const insBySchool = new Map<string, { total: number; completed: number }>();
-  for (const i of internships) {
-    if (!i.school_id) continue;
-    if (!["ACTIVE", "COMPLETED", "CANCELLED"].includes(i.status || "")) continue;
-    const acc = insBySchool.get(i.school_id) ?? { total: 0, completed: 0 };
-    acc.total += 1;
-    if (i.status === "COMPLETED") acc.completed += 1;
-    insBySchool.set(i.school_id, acc);
-  }
+    const evalBySchool = new Map<
+      string,
+      { finalSum: number; attSum: number; discSum: number; count: number }
+    >();
+    for (const ev of evaluations) {
+      const sId = ev.internship_id ? internshipSchoolMap.get(ev.internship_id) : undefined;
+      if (!sId) continue;
+      const acc = evalBySchool.get(sId) ?? { finalSum: 0, attSum: 0, discSum: 0, count: 0 };
+      acc.finalSum += Number(ev.final_score ?? 0);
+      acc.attSum += Number(ev.attendance_score ?? 0);
+      acc.discSum += Number(ev.discipline_score ?? 0);
+      acc.count += 1;
+      evalBySchool.set(sId, acc);
+    }
 
-  const studentsBySchool = new Map<string, number>();
-  for (const st of students) {
-    if (!st.school_id) continue;
-    studentsBySchool.set(st.school_id, (studentsBySchool.get(st.school_id) ?? 0) + 1);
-  }
+    const insBySchool = new Map<string, { total: number; completed: number }>();
+    for (const i of internships) {
+      if (!i.school_id) continue;
+      if (!["ACTIVE", "COMPLETED", "CANCELLED"].includes(i.status || "")) continue;
+      const acc = insBySchool.get(i.school_id) ?? { total: 0, completed: 0 };
+      acc.total += 1;
+      if (i.status === "COMPLETED") acc.completed += 1;
+      insBySchool.set(i.school_id, acc);
+    }
 
-  const round2 = (n: number) => Math.round(n * 100) / 100;
+    const studentsBySchool = new Map<string, number>();
+    for (const st of students) {
+      if (!st.school_id) continue;
+      studentsBySchool.set(st.school_id, (studentsBySchool.get(st.school_id) ?? 0) + 1);
+    }
 
-  return scopedSchools
-    .map((sc) => {
-      const stCount = studentsBySchool.get(sc.id) ?? 0;
-      const ins = insBySchool.get(sc.id) ?? { total: 0, completed: 0 };
-      const ev = evalBySchool.get(sc.id);
+    const round2 = (n: number) => Math.round(n * 100) / 100;
 
-      const avgFinal = ev && ev.count > 0 ? ev.finalSum / ev.count : 0;
-      const avgAtt = ev && ev.count > 0 ? ev.attSum / ev.count : 0;
-      const avgDisc = ev && ev.count > 0 ? ev.discSum / ev.count : 0;
+    return scopedSchools
+      .map((sc) => {
+        const stCount = studentsBySchool.get(sc.id) ?? 0;
+        const ins = insBySchool.get(sc.id) ?? { total: 0, completed: 0 };
+        const ev = evalBySchool.get(sc.id);
 
-      const rawSuccess = ins.total === 0 ? 0 : (ins.completed * 100) / ins.total;
-      const rawDiscipline = avgAtt * 0.6 + avgDisc * 0.4;
-      const rawScore = avgFinal * 0.5 + rawSuccess * 0.3 + rawDiscipline * 0.2;
+        const avgFinal = ev && ev.count > 0 ? ev.finalSum / ev.count : 0;
+        const avgAtt = ev && ev.count > 0 ? ev.attSum / ev.count : 0;
+        const avgDisc = ev && ev.count > 0 ? ev.discSum / ev.count : 0;
 
-      return {
-        school_id: sc.id,
-        school_name: sc.name || "-",
-        city: sc.city ?? null,
-        total_students: stCount,
-        total_internships: ins.total,
-        completed_internships: ins.completed,
-        industry_score: round2(avgFinal),
-        success_rate: round2(rawSuccess),
-        discipline_score: round2(rawDiscipline),
-        score: round2(rawScore),
-      };
-    })
-    .sort((a, b) => b.score - a.score);
+        const rawSuccess = ins.total === 0 ? 0 : (ins.completed * 100) / ins.total;
+        const rawDiscipline = avgAtt * 0.6 + avgDisc * 0.4;
+        const rawScore = avgFinal * 0.5 + rawSuccess * 0.3 + rawDiscipline * 0.2;
+
+        return {
+          school_id: sc.id,
+          school_name: sc.name || "-",
+          city: sc.city ?? null,
+          total_students: stCount,
+          total_internships: ins.total,
+          completed_internships: ins.completed,
+          industry_score: round2(avgFinal),
+          success_rate: round2(rawSuccess),
+          discipline_score: round2(rawDiscipline),
+          score: round2(rawScore),
+        };
+      })
+      .sort((a, b) => b.score - a.score);
+  });
 }

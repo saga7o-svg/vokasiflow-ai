@@ -54,7 +54,7 @@ function getConfidenceBadge(confidence: "HIGH" | "MEDIUM" | "LOW") {
 
 import { useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useMe } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 
 function ForecastingPage() {
   const { data: me } = useMe();
@@ -124,9 +124,10 @@ function ForecastingPage() {
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-muted-foreground max-w-2xl">
-                  Memproses deret waktu penempatan magang dengan acuan <strong>Bulan Penempatan</strong> dan
-                  durasi program <strong>6 bulan</strong>. Setiap gelombang peserta menyelesaikan masa magang,
-                  AI memproyeksikan kebutuhan pembukaan kuota baru per semester untuk cabang PKT.
+                  Memproses deret waktu penempatan magang dengan acuan{" "}
+                  <strong>Bulan Penempatan</strong> dan durasi program <strong>6 bulan</strong>.
+                  Setiap gelombang peserta menyelesaikan masa magang, AI memproyeksikan kebutuhan
+                  pembukaan kuota baru per semester untuk cabang PKT.
                 </p>
               </div>
             </div>
@@ -150,8 +151,13 @@ function ForecastingPage() {
               </div>
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">
-              Acuan data bulan penempatan (<code className="text-[10px] bg-background px-1 py-0.5 rounded">placement_month</code>){" "}
-              {data?.cycleInfo?.totalActiveStudents ? `dari ${data.cycleInfo.totalActiveStudents} peserta aktif` : "peserta magang"}.
+              Acuan data bulan penempatan (
+              <code className="text-[10px] bg-background px-1 py-0.5 rounded">placement_month</code>
+              ){" "}
+              {data?.cycleInfo?.totalActiveStudents
+                ? `dari ${data.cycleInfo.totalActiveStudents} peserta aktif`
+                : "peserta magang"}
+              .
             </p>
           </Card>
 
@@ -170,8 +176,8 @@ function ForecastingPage() {
               </div>
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">
-              Peserta gelombang ini dijadwalkan <strong>Selesai Magang</strong> pada akhir semester (
-              {data?.cycleInfo?.expectedCompletionDate ?? "Juni 2026"}).
+              Peserta gelombang ini dijadwalkan <strong>Selesai Magang</strong> pada akhir semester
+              ({data?.cycleInfo?.expectedCompletionDate ?? "Juni 2026"}).
             </p>
           </Card>
 
@@ -190,7 +196,8 @@ function ForecastingPage() {
               </div>
             </div>
             <p className="mt-2 text-[11px] text-muted-foreground leading-relaxed">
-              Kuota workstation cabang PKT kosong kembali &amp; siap menerima gelombang peserta baru.
+              Kuota workstation cabang PKT kosong kembali &amp; siap menerima gelombang peserta
+              baru.
             </p>
           </Card>
         </div>
@@ -285,7 +292,8 @@ function ForecastingPage() {
                     Kurva Deret Waktu: {selectedCompetency}
                   </h3>
                   <p className="text-xs text-muted-foreground">
-                    Data historis dan proyeksi kuota penempatan baru setiap siklus 6 bulan (Semester) pasca-rotasi peserta selesai
+                    Data historis dan proyeksi kuota penempatan baru setiap siklus 6 bulan
+                    (Semester) pasca-rotasi peserta selesai
                   </p>
                 </div>
 

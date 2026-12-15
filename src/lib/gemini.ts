@@ -343,18 +343,14 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
 
   const googleMapsKey =
     (typeof process !== "undefined" && process.env
-      ? (process.env["VITE_GOOGLE_MAPS_API_KEY"] || process.env["GOOGLE_MAPS_API_KEY"])
+      ? process.env["VITE_GOOGLE_MAPS_API_KEY"] || process.env["GOOGLE_MAPS_API_KEY"]
       : "") ||
     (typeof import.meta !== "undefined" && import.meta.env
       ? (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)
       : "") ||
     "";
 
-  const originQuery = [
-    params.companyAddress || params.companyName,
-    params.companyCity,
-    "Indonesia",
-  ]
+  const originQuery = [params.companyAddress || params.companyName, params.companyCity, "Indonesia"]
     .filter(Boolean)
     .join(", ");
 
@@ -440,7 +436,7 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
                 }
               }
 
-              let match =
+              const match =
                 distKm <= 15
                   ? 98 - (index % 3)
                   : distKm <= 50
@@ -451,7 +447,7 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
                         ? 60 - (index % 5)
                         : Math.max(30, 45 - Math.round(distKm / 100));
 
-              let feasibility: "EXCELLENT" | "GOOD" | "MODERATE" | "CHALLENGING" =
+              const feasibility: "EXCELLENT" | "GOOD" | "MODERATE" | "CHALLENGING" =
                 distKm <= 20
                   ? "EXCELLENT"
                   : distKm <= 75
@@ -637,11 +633,11 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
         Math.sin(dLon / 2) *
         Math.sin(dLon / 2);
     const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-    let rawDist = R * c;
+    const rawDist = R * c;
 
-    let estDist = Math.max(3.5, Math.round(rawDist * 1.25 * 10) / 10);
+    const estDist = Math.max(3.5, Math.round(rawDist * 1.25 * 10) / 10);
     const estMinutes = Math.round(estDist * 2.2);
-    let match =
+    const match =
       estDist <= 20
         ? 98 - (index % 3)
         : estDist <= 60
@@ -652,7 +648,7 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
               ? 60 - (index % 5)
               : Math.max(30, 45 - Math.round(estDist / 100));
 
-    let feasibility: "EXCELLENT" | "GOOD" | "MODERATE" | "CHALLENGING" =
+    const feasibility: "EXCELLENT" | "GOOD" | "MODERATE" | "CHALLENGING" =
       estDist <= 20
         ? "EXCELLENT"
         : estDist <= 75
@@ -674,13 +670,7 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
           : estDist <= 75
             ? `Lokasi ${school.name} (${school.city || "Jawa Barat"}) berjarak ±${estDist} km dari cabang ${params.companyName}. Terjangkau via jalur transportasi harian.`
             : `Lokasi sekolah di ${school.city || "Luar Daerah"} berjarak cukup jauh (±${estDist} km) dari cabang ${params.companyName}. Disarankan koordinasi penempatan mess/akomodasi peserta.`,
-      availableCompetencies: [
-        params.requiredCompetency || "CPC",
-        "CIT",
-        "CIT/RPL",
-        "RPL",
-        "FLM",
-      ],
+      availableCompetencies: [params.requiredCompetency || "CPC", "CIT", "CIT/RPL", "RPL", "FLM"],
       recommendedInternSlots: estDist <= 75 ? 8 - (index % 4) : 4,
     };
   });

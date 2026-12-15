@@ -19,7 +19,6 @@ import {
   Search,
   Plus,
   Edit2,
-  X,
   Building2,
   Layers,
   MapPin,
@@ -39,6 +38,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { CompanyBranchImportModal } from "@/components/app/company-branch-import-modal";
+import { BranchFormModal, CompanyFormModal } from "@/components/app/company-form-modals";
 
 export const Route = createFileRoute("/_authenticated/app/admin/companies")({
   head: () => ({
@@ -144,7 +144,7 @@ function AdminCompaniesPage() {
 
   // Expand all by default once companies load if not set
   const saveCompanyMutation = useMutation({
-    mutationFn: async (payload: any) => {
+    mutationFn: async (payload: NonNullable<Parameters<typeof saveCompanyFn>[0]>["data"]) => {
       return saveCompanyFn({ data: payload });
     },
     onSuccess: () => {
@@ -222,7 +222,7 @@ function AdminCompaniesPage() {
   });
 
   const saveBranchMutation = useMutation({
-    mutationFn: async (payload: { companyId: string; branch: any }) => {
+    mutationFn: async (payload: NonNullable<Parameters<typeof saveBranchFn>[0]>["data"]) => {
       return saveBranchFn({ data: payload });
     },
     onSuccess: () => {
@@ -417,7 +417,7 @@ function AdminCompaniesPage() {
   // Export Excel Handler
   async function handleExportExcel() {
     const XLSX = await import("xlsx");
-    const exportRows: any[][] = [];
+    const exportRows: (string | number)[][] = [];
 
     companies.forEach((c) => {
       exportRows.push(["Nama Perusahaan / PKT", c.name]);
@@ -792,7 +792,7 @@ function AdminCompaniesPage() {
                                   const isMaps =
                                     b.address.includes("http") || b.address.includes("maps");
                                   const mapsUrl = isMaps
-                                    ? b.address.match(/(https?:\/\/[^\s\)]+)/)?.[0]
+                                    ? b.address.match(/(https?:\/\/[^\s)]+)/)?.[0]
                                     : null;
                                   const cleanText = mapsUrl
                                     ? b.address.replace(mapsUrl, "").trim()
@@ -930,198 +930,41 @@ function AdminCompaniesPage() {
       </div>
 
       {/* Company Modal (Create / Edit) */}
-      {companyModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-lg rounded-3xl border border-border bg-background p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h2 className="text-base font-bold text-foreground">
-                {editingCompany ? "Edit Perusahaan Mitra" : "Tambah Perusahaan Mitra Baru"}
-              </h2>
-              <button
-                type="button"
-                onClick={closeCompanyModal}
-                className="grid h-8 w-8 place-items-center rounded-lg hover:bg-softgray text-muted-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleCompanySubmit} noValidate className="space-y-3">
-              <div className="grid grid-cols-3 gap-3">
-                <div className="col-span-2 space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Nama Perusahaan *</label>
-                  <input
-                    type="text"
-                    required
-                    value={companyName}
-                    onChange={(e) => setCompanyName(e.target.value)}
-                    placeholder="Contoh: PT Kelola Jasa Artha"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Kode Singkat *</label>
-                  <input
-                    type="text"
-                    required
-                    value={companyCode}
-                    onChange={(e) => setCompanyCode(e.target.value)}
-                    placeholder="Contoh: KJA"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors uppercase"
-                  />
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">
-                  Bidang / Sektor Industri
-                </label>
-                <input
-                  type="text"
-                  value={industry}
-                  onChange={(e) => setIndustry(e.target.value)}
-                  placeholder="Contoh: Jasa Pengelolaan Kas & Logistik Nilai Tinggi"
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Alamat Kantor Pusat</label>
-                <input
-                  type="text"
-                  value={address}
-                  onChange={(e) => setAddress(e.target.value)}
-                  placeholder="Alamat kantor pusat..."
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Kota / Domisili</label>
-                  <input
-                    type="text"
-                    value={city}
-                    onChange={(e) => setCity(e.target.value)}
-                    placeholder="Contoh: Jakarta Pusat"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Status</label>
-                  <select
-                    value={companyStatus}
-                    onChange={(e) => setCompanyStatus(e.target.value as "ACTIVE" | "INACTIVE")}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="ACTIVE">Aktif (Menerima Magang)</option>
-                    <option value="INACTIVE">Nonaktif</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={closeCompanyModal}
-                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-softgray transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveCompanyMutation.isPending}
-                  className="rounded-xl bg-primary text-primary-foreground px-4 py-2 text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
-                >
-                  {saveCompanyMutation.isPending ? "Menyimpan..." : "Simpan Perusahaan"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+      <CompanyFormModal
+        open={companyModalOpen}
+        isEditing={Boolean(editingCompany)}
+        isPending={saveCompanyMutation.isPending}
+        companyName={companyName}
+        setCompanyName={setCompanyName}
+        companyCode={companyCode}
+        setCompanyCode={setCompanyCode}
+        industry={industry}
+        setIndustry={setIndustry}
+        address={address}
+        setAddress={setAddress}
+        city={city}
+        setCity={setCity}
+        companyStatus={companyStatus}
+        setCompanyStatus={setCompanyStatus}
+        onClose={closeCompanyModal}
+        onSubmit={handleCompanySubmit}
+      />
 
       {/* Branch Modal (Create / Edit Branch) */}
-      {branchModalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-lg rounded-3xl border border-border bg-background p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <div>
-                <h2 className="text-base font-bold text-foreground">
-                  {editingBranch ? "Edit Cabang PKT" : "Tambah Cabang PKT Baru"}
-                </h2>
-                <p className="text-xs text-muted-foreground">{targetCompanyForBranch?.name}</p>
-              </div>
-              <button
-                type="button"
-                onClick={closeBranchModal}
-                className="grid h-8 w-8 place-items-center rounded-lg hover:bg-softgray text-muted-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleBranchSubmit} noValidate className="space-y-3">
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Nama Cabang PKT *</label>
-                <input
-                  type="text"
-                  required
-                  value={branchName}
-                  onChange={(e) => setBranchName(e.target.value)}
-                  placeholder="Contoh: KJA - JAKARTA / ACS - BANDUNG"
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors font-mono font-semibold"
-                />
-                <p className="text-[10px] text-muted-foreground">
-                  Format ini terhubung otomatis dengan kolom Target PKT pada Data Peserta Magang.
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">
-                  Alamat Lengkap Cabang *
-                </label>
-                <textarea
-                  rows={3}
-                  required
-                  value={branchAddress}
-                  onChange={(e) => setBranchAddress(e.target.value)}
-                  placeholder="JL.Cideng Raya No.139, Kec, Kedawung, Kab, Cirebon..."
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors resize-none"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Kota / Kabupaten</label>
-                <input
-                  type="text"
-                  value={branchCity}
-                  onChange={(e) => setBranchCity(e.target.value)}
-                  placeholder="Contoh: Kota Bandung / Jakarta Pusat"
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                />
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={closeBranchModal}
-                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-softgray transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveBranchMutation.isPending}
-                  className="rounded-xl bg-primary text-primary-foreground px-4 py-2 text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
-                >
-                  {saveBranchMutation.isPending ? "Menyimpan..." : "Simpan Cabang"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+      <BranchFormModal
+        open={branchModalOpen}
+        isEditing={Boolean(editingBranch)}
+        isPending={saveBranchMutation.isPending}
+        companyName={targetCompanyForBranch?.name}
+        branchName={branchName}
+        setBranchName={setBranchName}
+        branchAddress={branchAddress}
+        setBranchAddress={setBranchAddress}
+        branchCity={branchCity}
+        setBranchCity={setBranchCity}
+        onClose={closeBranchModal}
+        onSubmit={handleBranchSubmit}
+      />
 
       {/* Excel Branch Import Modal */}
       <CompanyBranchImportModal

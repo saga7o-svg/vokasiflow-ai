@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useMemo, useEffect } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -16,7 +16,6 @@ import {
   Search,
   Plus,
   Edit2,
-  X,
   User,
   School,
   GraduationCap,
@@ -39,6 +38,9 @@ import {
   type StudentImportPayloadItem,
 } from "@/components/app/student-excel-import-modal";
 import { exportStudentsToExcel } from "@/lib/student-excel.utils";
+import { TablePagination } from "@/components/app/table-pagination";
+import { usePagination } from "@/hooks/use-pagination";
+import { StudentFormModal } from "@/components/app/student-form-modal";
 
 export const Route = createFileRoute("/_authenticated/app/admin/students")({
   head: () => ({
@@ -153,7 +155,9 @@ function AdminStudentsPage() {
 
   const bulkImportMutation = useMutation({
     mutationFn: async (params: { students: StudentImportPayloadItem[]; upsert: boolean }) => {
-      return importStudentsBulkFn({ data: params as any });
+      return importStudentsBulkFn({
+        data: params as unknown as NonNullable<Parameters<typeof importStudentsBulkFn>[0]>["data"],
+      });
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["admin-students"] });
@@ -303,64 +307,87 @@ function AdminStudentsPage() {
     });
   }
 
+  const studentsList = useMemo(() => (students ?? []) as unknown as StudentItem[], [students]);
+
   const batchList: string[] = Array.from(
-    new Set((students ?? []).map((s: any) => String(s.batch_id || "")).filter(Boolean)),
+    new Set(studentsList.map((s) => String(s.batch_id || "")).filter(Boolean)),
   );
 
   const competenciesList = ["Kelas XI", "Kelas XII", "Alumni"];
   const statusList = ["Aktif Akademi", "Talent Pool", "Vokasi", "Mundur"];
 
-  const filteredStudents = (students ?? []).filter((s: any) => {
-    if (!s) return false;
-    const q = (search || "").toLowerCase().trim();
-    const matchesSearch =
-      !q ||
-      String(s.name || "")
-        .toLowerCase()
-        .includes(q) ||
-      String(s.student_number || "")
-        .toLowerCase()
-        .includes(q) ||
-      String(s.schools?.name || "")
-        .toLowerCase()
-        .includes(q) ||
-      String(s.city || "")
-        .toLowerCase()
-        .includes(q) ||
-      String(s.mentor || "")
-        .toLowerCase()
-        .includes(q) ||
-      String(s.batch_id || "")
-        .toLowerCase()
-        .includes(q);
+  const filteredStudents = useMemo(
+    () =>
+      studentsList.filter((s) => {
+        if (!s) return false;
+        const q = (search || "").toLowerCase().trim();
+        const matchesSearch =
+          !q ||
+          String(s.name || "")
+            .toLowerCase()
+            .includes(q) ||
+          String(s.student_number || "")
+            .toLowerCase()
+            .includes(q) ||
+          String(s.schools?.name || "")
+            .toLowerCase()
+            .includes(q) ||
+          String(s.city || "")
+            .toLowerCase()
+            .includes(q) ||
+          String(s.mentor || "")
+            .toLowerCase()
+            .includes(q) ||
+          String(s.batch_id || "")
+            .toLowerCase()
+            .includes(q);
 
-    const matchesSchool = selectedSchool === "ALL" || s.school_id === selectedSchool;
-    const matchesBatch = selectedBatch === "ALL" || s.batch_id === selectedBatch;
+        const matchesSchool = selectedSchool === "ALL" || s.school_id === selectedSchool;
+        const matchesBatch = selectedBatch === "ALL" || s.batch_id === selectedBatch;
 
-    const sComp = String(s.competency || "").toLowerCase();
-    const matchesCompetency =
-      selectedCompetency === "ALL" ||
-      sComp === selectedCompetency.toLowerCase() ||
-      (selectedCompetency === "Kelas XI" && sComp.includes("xi") && !sComp.includes("xii")) ||
-      (selectedCompetency === "Kelas XII" && sComp.includes("xii")) ||
-      (selectedCompetency === "Alumni" && sComp.includes("alumni"));
+        const sComp = String(s.competency || "").toLowerCase();
+        const matchesCompetency =
+          selectedCompetency === "ALL" ||
+          sComp === selectedCompetency.toLowerCase() ||
+          (selectedCompetency === "Kelas XI" && sComp.includes("xi") && !sComp.includes("xii")) ||
+          (selectedCompetency === "Kelas XII" && sComp.includes("xii")) ||
+          (selectedCompetency === "Alumni" && sComp.includes("alumni"));
 
-    const sStatus = String(s.program_status || s.status || "").toLowerCase();
-    const matchesStatus =
-      selectedStatus === "ALL" || sStatus.includes(selectedStatus.toLowerCase());
+        const sStatus = String(s.program_status || s.status || "").toLowerCase();
+        const matchesStatus =
+          selectedStatus === "ALL" || sStatus.includes(selectedStatus.toLowerCase());
 
-    return matchesSearch && matchesSchool && matchesBatch && matchesCompetency && matchesStatus;
-  });
+        return matchesSearch && matchesSchool && matchesBatch && matchesCompetency && matchesStatus;
+      }),
+    [studentsList, search, selectedSchool, selectedBatch, selectedCompetency, selectedStatus],
+  );
+
+  const {
+    page,
+    setPage,
+    pageSize,
+    setPageSize,
+    totalItems,
+    totalPages,
+    startIndex,
+    endIndex,
+    paginatedItems: paginatedStudents,
+    resetPage,
+  } = usePagination(filteredStudents, 50);
+
+  useEffect(() => {
+    resetPage();
+  }, [search, selectedSchool, selectedBatch, selectedCompetency, selectedStatus, resetPage]);
 
   const allFilteredSelected =
-    filteredStudents.length > 0 && filteredStudents.every((s: any) => selectedIds.has(s.id));
+    filteredStudents.length > 0 && filteredStudents.every((s) => selectedIds.has(s.id));
 
   function toggleSelectAll() {
     if (allFilteredSelected) {
       setSelectedIds(new Set());
     } else {
       const next = new Set(selectedIds);
-      filteredStudents.forEach((s: any) => next.add(s.id));
+      filteredStudents.forEach((s) => next.add(s.id));
       setSelectedIds(next);
     }
   }
@@ -382,7 +409,7 @@ function AdminStudentsPage() {
     }
     const toastId = toast.loading(`Mengekspor ${filteredStudents.length} data siswa ke Excel...`);
     try {
-      const exportData = filteredStudents.map((s: any) => ({
+      const exportData = filteredStudents.map((s) => ({
         batch_id: s.batch_id || "Batch 01",
         school_name: s.schools?.name || "-",
         name: s.name,
@@ -408,9 +435,10 @@ function AdminStudentsPage() {
       await exportStudentsToExcel(exportData, `data_siswa_vokasiflow_${Date.now()}.xlsx`);
       toast.dismiss(toastId);
       toast.success(`Berhasil mengekspor ${filteredStudents.length} data siswa.`);
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.dismiss(toastId);
-      toast.error(`Gagal mengekspor data: ${err?.message || "Kesalahan tidak terduga"}`);
+      const msg = err instanceof Error ? err.message : "Kesalahan tidak terduga";
+      toast.error(`Gagal mengekspor data: ${msg}`);
     }
   }
 
@@ -466,8 +494,8 @@ function AdminStudentsPage() {
               <p className="text-[11px] font-medium text-muted-foreground">Aktif Akademi</p>
               <h3 className="text-2xl font-black text-blue-600 dark:text-blue-400 mt-0.5">
                 {
-                  (students ?? []).filter(
-                    (s: any) =>
+                  studentsList.filter(
+                    (s) =>
                       String(s.program_status || s.status || "").toLowerCase() ===
                         "aktif akademi" ||
                       String(s.program_status || s.status || "").toLowerCase() === "aktif",
@@ -486,7 +514,7 @@ function AdminStudentsPage() {
               <p className="text-[11px] font-medium text-muted-foreground">Talent Pool</p>
               <h3 className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-0.5">
                 {
-                  (students ?? []).filter((s: any) =>
+                  studentsList.filter((s) =>
                     String(s.program_status || s.status || "")
                       .toLowerCase()
                       .includes("talent"),
@@ -507,7 +535,7 @@ function AdminStudentsPage() {
               <p className="text-[11px] font-medium text-muted-foreground">Vokasi / Lulusan</p>
               <h3 className="text-2xl font-black text-purple-600 dark:text-purple-400 mt-0.5">
                 {
-                  (students ?? []).filter((s: any) =>
+                  studentsList.filter((s) =>
                     String(s.program_status || s.status || "")
                       .toLowerCase()
                       .includes("vokasi"),
@@ -738,7 +766,7 @@ function AdminStudentsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-border">
-                    {filteredStudents.map((s: any) => {
+                    {paginatedStudents.map((s) => {
                       const isSelected = selectedIds.has(s.id);
                       const rawStatus = String(s.program_status || s.status || "Aktif").trim();
                       let statusBadgeClass =
@@ -899,6 +927,17 @@ function AdminStudentsPage() {
                   </tbody>
                 </table>
               </div>
+              <TablePagination
+                page={page}
+                totalPages={totalPages}
+                totalItems={totalItems}
+                pageSize={pageSize}
+                startIndex={startIndex}
+                endIndex={endIndex}
+                onPageChange={setPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="siswa"
+              />
             </Card>
           ) : (
             <EmptyState
@@ -919,156 +958,30 @@ function AdminStudentsPage() {
       </div>
 
       {/* Create / Edit Modal */}
-      {modalOpen ? (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="w-full max-w-lg rounded-3xl border border-border bg-background p-6 shadow-2xl space-y-4">
-            <div className="flex items-center justify-between border-b border-border pb-3">
-              <h2 className="text-base font-bold tracking-tight text-foreground">
-                {editingStudent ? "Edit Data Siswa" : "Tambah Siswa Baru"}
-              </h2>
-              <button
-                type="button"
-                onClick={closeModal}
-                className="grid h-8 w-8 place-items-center rounded-lg hover:bg-softgray text-muted-foreground"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSubmit} noValidate className="space-y-3.5">
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Nomor Induk (NIS) *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={studentNumber}
-                    onChange={(e) => setStudentNumber(e.target.value)}
-                    placeholder="Contoh: BMI-001 / 202401"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Jenis Kelamin</label>
-                  <select
-                    value={gender}
-                    onChange={(e) => setGender(e.target.value as "L" | "P")}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="L">Laki-laki (L)</option>
-                    <option value="P">Perempuan (P)</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Nama Lengkap *</label>
-                <input
-                  type="text"
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Nama lengkap peserta / siswa"
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-xs font-semibold text-foreground">Asal Sekolah *</label>
-                <select
-                  required
-                  value={schoolId}
-                  onChange={(e) => setSchoolId(e.target.value)}
-                  className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                >
-                  <option value="" disabled>
-                    Pilih Sekolah Mitra
-                  </option>
-                  {(schools ?? []).map((sch) => (
-                    <option key={sch.id} value={sch.id}>
-                      {sch.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Kompetensi / Kelas
-                  </label>
-                  <select
-                    value={competency}
-                    onChange={(e) => setCompetency(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="Kelas XI">Kelas XI</option>
-                    <option value="Kelas XII">Kelas XII</option>
-                    <option value="Alumni">Alumni</option>
-                  </select>
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Status Peserta</label>
-                  <select
-                    value={status}
-                    onChange={(e) => setStatus(e.target.value)}
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  >
-                    <option value="Aktif Akademi">Aktif Akademi</option>
-                    <option value="Talent Pool">Talent Pool</option>
-                    <option value="Vokasi">Vokasi</option>
-                    <option value="Mundur">Mundur</option>
-                  </select>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">
-                    Nomor Telepon / WA
-                  </label>
-                  <input
-                    type="text"
-                    value={phone}
-                    onChange={(e) => setPhone(e.target.value)}
-                    placeholder="0812..."
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="text-xs font-semibold text-foreground">Email</label>
-                  <input
-                    type="text"
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value.replace(/ı/g, "i").replace(/İ/g, "I"))}
-                    placeholder="nama@email.com"
-                    className="w-full rounded-xl border border-border bg-background px-3.5 py-2 text-xs outline-none focus:border-ai transition-colors"
-                  />
-                </div>
-              </div>
-
-              <div className="flex justify-end gap-2 pt-2 border-t border-border">
-                <button
-                  type="button"
-                  onClick={closeModal}
-                  className="rounded-xl border border-border px-4 py-2 text-xs font-semibold hover:bg-softgray transition-colors"
-                >
-                  Batal
-                </button>
-                <button
-                  type="submit"
-                  disabled={saveMutation.isPending}
-                  className="rounded-xl bg-primary text-primary-foreground px-4 py-2 text-xs font-bold hover:opacity-90 disabled:opacity-50 transition-opacity"
-                >
-                  {saveMutation.isPending ? "Menyimpan..." : "Simpan Siswa"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      ) : null}
+      <StudentFormModal
+        open={modalOpen}
+        isEditing={Boolean(editingStudent)}
+        isPending={saveMutation.isPending}
+        schools={schools ?? []}
+        studentNumber={studentNumber}
+        setStudentNumber={setStudentNumber}
+        gender={gender}
+        setGender={setGender}
+        name={name}
+        setName={setName}
+        schoolId={schoolId}
+        setSchoolId={setSchoolId}
+        competency={competency}
+        setCompetency={setCompetency}
+        status={status}
+        setStatus={setStatus}
+        phone={phone}
+        setPhone={setPhone}
+        email={email}
+        setEmail={setEmail}
+        onClose={closeModal}
+        onSubmit={handleSubmit}
+      />
 
       {/* Student Excel Import Modal */}
       <StudentExcelImportModal

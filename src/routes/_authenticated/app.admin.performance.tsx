@@ -64,7 +64,7 @@ interface SchoolPerformanceRow {
 
 import { useEffect } from "react";
 import { useNavigate } from "@tanstack/react-router";
-import { useMe } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 
 function SchoolPerformancePage() {
   const { data: me } = useMe();

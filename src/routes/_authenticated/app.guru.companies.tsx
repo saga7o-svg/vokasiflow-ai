@@ -114,7 +114,7 @@ function GuruCompaniesPage() {
   // Export Excel Handler
   async function handleExportExcel() {
     const XLSX = await import("xlsx");
-    const exportRows: any[][] = [];
+    const exportRows: (string | number)[][] = [];
 
     companies.forEach((c) => {
       exportRows.push(["Nama Perusahaan", c.name]);

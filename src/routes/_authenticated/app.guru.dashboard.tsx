@@ -1,7 +1,8 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
-import { AppShell, Card, Kpi, Loading, StatusBadge, useMe } from "@/components/app/shell";
+import { AppShell, Card, Kpi, Loading, StatusBadge } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 import { getDashboard, listInternships } from "@/lib/api.functions";
 import {
   Users,
@@ -38,7 +39,7 @@ function GuruDashboard() {
   });
 
   const { data: internships } = useQuery({
-    queryKey: ["guru-internships-recent"],
+    queryKey: ["guru-internships"],
     queryFn: () => fetchInternships(),
   });
 

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo, lazy, Suspense } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useQuery, useMutation } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -24,14 +24,19 @@ import {
   MapPinned,
   ExternalLink,
 } from "lucide-react";
-import { AppShell, useMe, Card } from "@/components/app/shell";
+import { AppShell, Card } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 import {
   listCompanies,
   getNearestSchoolsRecommendationFn,
   getSpecialSkillsStudentMatchingFn,
 } from "@/lib/api.functions";
 import type { NearestSchoolRecommendationResult, SpecialSkillMatchCandidate } from "@/lib/gemini";
-import { GoogleMapsView } from "@/components/app/google-maps-view";
+const LazyGoogleMapsView = lazy(() =>
+  import("@/components/app/google-maps-view").then((m) => ({
+    default: m.GoogleMapsView,
+  })),
+);
 import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/_authenticated/app/admin/recommendations")({
@@ -59,11 +64,17 @@ function SmartMatchingPage() {
 
   // Fetch Companies & Branches
   const { data: companiesData, isPending: companiesLoading } = useQuery({
-    queryKey: ["companies-with-branches-list"],
+    queryKey: ["companies-list"],
     queryFn: () => fetchCompaniesFn(),
   });
 
-  const companies = companiesData?.companies ?? [];
+  const [isClient, setIsClient] = useState(false);
+
+  useEffect(() => {
+    setIsClient(true);
+  }, []);
+
+  const companies = useMemo(() => companiesData?.companies ?? [], [companiesData?.companies]);
 
   // State Tab 1: Nearest Schools
   const [selectedCompanyId, setSelectedCompanyId] = useState<string>("");
@@ -318,24 +329,35 @@ function SmartMatchingPage() {
                 {/* 1. Google Maps View Component */}
                 {(() => {
                   const activeRec = selectedSchoolForMap || nearestResult.recommendations[0];
-                  return (
-                    <GoogleMapsView
-                      originName={`${nearestResult.company.name} (${nearestResult.branch?.name || "Pusat"})`}
-                      originAddress={
-                        nearestResult.branch?.address || nearestResult.company.address || undefined
-                      }
-                      originCity={
-                        nearestResult.branch?.city || nearestResult.company.city || undefined
-                      }
-                      originCoords={activeRec?.originCoords}
-                      destinationName={activeRec?.schoolName}
-                      destinationAddress={activeRec?.schoolAddress || activeRec?.schoolName}
-                      destinationCity={activeRec?.schoolCity}
-                      destinationCoords={activeRec?.destinationCoords}
-                      encodedPolyline={activeRec?.encodedPolyline}
-                      distanceKm={activeRec?.estimatedDistanceKm}
-                      travelTimeMinutes={activeRec?.travelTimeMinutes}
-                    />
+                  const mapFallback = (
+                    <div className="h-[460px] w-full rounded-2xl border border-border bg-softgray/40 flex items-center justify-center text-xs text-muted-foreground animate-pulse">
+                      Memuat peta interaktif &amp; rute...
+                    </div>
+                  );
+                  return isClient ? (
+                    <Suspense fallback={mapFallback}>
+                      <LazyGoogleMapsView
+                        originName={`${nearestResult.company.name} (${nearestResult.branch?.name || "Pusat"})`}
+                        originAddress={
+                          nearestResult.branch?.address ||
+                          nearestResult.company.address ||
+                          undefined
+                        }
+                        originCity={
+                          nearestResult.branch?.city || nearestResult.company.city || undefined
+                        }
+                        originCoords={activeRec?.originCoords}
+                        destinationName={activeRec?.schoolName}
+                        destinationAddress={activeRec?.schoolAddress || activeRec?.schoolName}
+                        destinationCity={activeRec?.schoolCity}
+                        destinationCoords={activeRec?.destinationCoords}
+                        encodedPolyline={activeRec?.encodedPolyline}
+                        distanceKm={activeRec?.estimatedDistanceKm}
+                        travelTimeMinutes={activeRec?.travelTimeMinutes}
+                      />
+                    </Suspense>
+                  ) : (
+                    mapFallback
                   );
                 })()}
 

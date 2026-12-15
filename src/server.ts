@@ -1,28 +1,32 @@
-function createMiddlewarePolyfill(options?: any, __opts?: any) {
-  const resolvedOptions = {
+function createMiddlewarePolyfill(
+  options?: Record<string, unknown>,
+  __opts?: Record<string, unknown>,
+): Record<string, unknown> {
+  const resolvedOptions: Record<string, unknown> = {
     type: "request",
     ...(__opts || options),
   };
-  const setValidator = (validator: any) =>
+  const setValidator = (validator: unknown) =>
     createMiddlewarePolyfill(
       {},
       Object.assign(resolvedOptions, { validator, inputValidator: validator }),
     );
   return {
     options: resolvedOptions,
-    middleware: (middleware: any) =>
+    middleware: (middleware: unknown) =>
       createMiddlewarePolyfill({}, Object.assign(resolvedOptions, { middleware })),
     validator: setValidator,
     inputValidator: setValidator,
-    client: (client: any) =>
+    client: (client: unknown) =>
       createMiddlewarePolyfill({}, Object.assign(resolvedOptions, { client })),
-    server: (server: any) =>
+    server: (server: unknown) =>
       createMiddlewarePolyfill({}, Object.assign(resolvedOptions, { server })),
   };
 }
 
-if (typeof (globalThis as any).createMiddleware !== "function") {
-  (globalThis as any).createMiddleware = createMiddlewarePolyfill;
+const g = globalThis as Record<string, unknown>;
+if (typeof g["createMiddleware"] !== "function") {
+  g["createMiddleware"] = createMiddlewarePolyfill;
 }
 
 import "./lib/error-capture";
@@ -94,9 +98,9 @@ export default {
       const rawResponse = await handler.fetch(request, env, ctx);
       const normalized = await normalizeCatastrophicSsrResponse(rawResponse);
       return attachSecurityHeaders(normalized);
-    } catch (error: any) {
+    } catch (error: unknown) {
       console.error(error);
-      const msg = error?.message || String(error);
+      const msg = error instanceof Error ? error.message : String(error);
       const errResponse = new Response(renderErrorPage(msg), {
         status: 500,
         headers: { "content-type": "text/html; charset=utf-8" },

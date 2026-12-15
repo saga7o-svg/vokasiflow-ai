@@ -2,7 +2,7 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { AppShell, Card, Kpi, Loading, StatusBadge } from "@/components/app/shell";
-import { getDashboard, listInternships } from "@/lib/api.functions";
+import { getDashboard, listPendingInternships } from "@/lib/api.functions";
 import {
   School,
   Users,
@@ -51,7 +51,7 @@ const STATUS_COLORS: Record<string, string> = {
 
 function AdminDashboard() {
   const fetchDashboard = useServerFn(getDashboard);
-  const fetchInternships = useServerFn(listInternships);
+  const fetchInternships = useServerFn(listPendingInternships);
 
   const { data, isPending, isError } = useQuery({
     queryKey: ["admin-dashboard"],
@@ -59,11 +59,11 @@ function AdminDashboard() {
   });
 
   const { data: internships } = useQuery({
-    queryKey: ["admin-internships-recent"],
+    queryKey: ["admin-internships-pending"],
     queryFn: () => fetchInternships(),
   });
 
-  const pendingList = (internships ?? []).filter((i) => i.status === "SUBMITTED").slice(0, 5);
+  const pendingList = internships ?? [];
 
   return (
     <AppShell title="Dashboard Ekosistem Vokasi">

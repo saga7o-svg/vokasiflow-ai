@@ -44,7 +44,7 @@ interface Props {
   onClose: () => void;
   onImportComplete: () => void;
   bulkImportMutation: {
-    mutateAsync: (data: { items: InternshipImportItem[]; upsert: boolean }) => Promise<any>;
+    mutateAsync: (data: { items: InternshipImportItem[]; upsert: boolean }) => Promise<unknown>;
     isPending: boolean;
   };
 }
@@ -105,11 +105,11 @@ export function InternshipExcelImportModal({
   }
 
   function findColumnValue(
-    row: Record<string, any>,
+    row: Record<string, unknown>,
     possibleKeys: string[],
     positionIdx?: number,
     excludeKeys?: string[],
-  ): any {
+  ): unknown {
     const rowKeys = Object.keys(row);
 
     // 1. Exact match pass (highest priority)
@@ -158,7 +158,7 @@ export function InternshipExcelImportModal({
     return null;
   }
 
-  function normalizePhone(raw: any): string | null {
+  function normalizePhone(raw: unknown): string | null {
     if (!raw) return null;
     let s = String(raw).replace(/[^0-9]/g, "");
     if (s.startsWith("62")) s = "0" + s.slice(2);
@@ -166,7 +166,7 @@ export function InternshipExcelImportModal({
     return s || null;
   }
 
-  function normalizeInternshipStatus(raw: any, fallback: string = "Peserta Baru"): string {
+  function normalizeInternshipStatus(raw: unknown, fallback: string = "Peserta Baru"): string {
     if (!raw) return fallback;
     const str = String(raw).trim();
     const lower = str.toLowerCase();
@@ -226,7 +226,9 @@ export function InternshipExcelImportModal({
         return;
       }
       const worksheet = workbook.Sheets[firstSheetName]!;
-      const jsonData: any[] = XLSX.utils.sheet_to_json(worksheet, { defval: "" });
+      const jsonData = XLSX.utils.sheet_to_json<Record<string, unknown>>(worksheet, {
+        defval: "",
+      });
 
       if (jsonData.length === 0) {
         toast.error("File Excel kosong atau tidak memiliki data yang valid.");
@@ -235,7 +237,7 @@ export function InternshipExcelImportModal({
       }
 
       const previews: InternshipImportRowPreview[] = jsonData.map((row, idx) => {
-        let rawBatch = findColumnValue(
+        const rawBatch = findColumnValue(
           row,
           ["batch no", "batch", "batch_no", "no batch", "gelombang"],
           0,
@@ -362,7 +364,7 @@ export function InternshipExcelImportModal({
           ],
           11,
         );
-        let rawStatusMagang = findColumnValue(
+        const rawStatusMagang = findColumnValue(
           row,
           [
             "status magang",
@@ -469,9 +471,10 @@ export function InternshipExcelImportModal({
       toast.success(
         `Berhasil membaca ${previews.length} baris data (${validCount} valid). Silakan tinjau sebelum mengimpor.`,
       );
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error(err);
-      toast.error(`Gagal memproses file Excel: ${err?.message || "Format tidak dikenali"}`);
+      const msg = err instanceof Error ? err.message : "Format tidak dikenali";
+      toast.error(`Gagal memproses file Excel: ${msg}`);
     } finally {
       setIsParsing(false);
     }
@@ -511,9 +514,11 @@ export function InternshipExcelImportModal({
       onImportComplete();
       handleReset();
       onClose();
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.dismiss(toastId);
-      toast.error(err?.message || "Gagal mengimpor data peserta magang ke database.");
+      const msg =
+        err instanceof Error ? err.message : "Gagal mengimpor data peserta magang ke database.";
+      toast.error(msg);
     }
   }
 

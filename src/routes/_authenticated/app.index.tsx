@@ -1,6 +1,7 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
-import { useMe, Loading } from "@/components/app/shell";
+import { Loading } from "@/components/app/shell";
+import { useMe } from "@/hooks/use-me";
 
 export const Route = createFileRoute("/_authenticated/app/")({
   head: () => ({

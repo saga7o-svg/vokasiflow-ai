@@ -11,7 +11,7 @@ export interface CompanyBranchImportPayloadItem {
 interface CompanyBranchImportModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onImport: (items: CompanyBranchImportPayloadItem[]) => Promise<any>;
+  onImport: (items: CompanyBranchImportPayloadItem[]) => Promise<unknown>;
   isImporting: boolean;
 }
 
@@ -45,7 +45,7 @@ export function CompanyBranchImportModal({
         return;
       }
       const worksheet = workbook.Sheets[sheetName]!;
-      const rawRows: any[][] = XLSX.utils.sheet_to_json(worksheet, { header: 1 });
+      const rawRows = XLSX.utils.sheet_to_json<unknown[]>(worksheet, { header: 1 });
 
       if (!rawRows || rawRows.length === 0) {
         setErrorMsg("File Excel kosong atau tidak terbaca.");
@@ -119,9 +119,10 @@ export function CompanyBranchImportModal({
       }
 
       setParsedData(results);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Parse Excel error:", err);
-      setErrorMsg(`Gagal membaca file Excel: ${err?.message || "Format file tidak didukung."}`);
+      const msg = err instanceof Error ? err.message : "Format file tidak didukung.";
+      setErrorMsg(`Gagal membaca file Excel: ${msg}`);
     }
   }
 
@@ -156,8 +157,9 @@ export function CompanyBranchImportModal({
       await onImport(parsedData);
       toast.success(`Berhasil mengimpor ${parsedData.length} data cabang PKT.`);
       onClose();
-    } catch (err: any) {
-      toast.error(err?.message || "Gagal mengimpor data cabang perusahaan.");
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Gagal mengimpor data cabang perusahaan.";
+      toast.error(msg);
     }
   }
 
