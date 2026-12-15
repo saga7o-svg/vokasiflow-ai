@@ -9,7 +9,8 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_APP_ID: string;
   readonly VITE_USE_FIREBASE_EMULATOR?: string;
   readonly VITE_GOOGLE_MAPS_API_KEY?: string;
-  readonly GEMINI_API_KEY?: string;
+  readonly VITE_FIREBASE_RECAPTCHA_SITE_KEY?: string;
+  readonly VITE_FIREBASE_APP_CHECK_PROVIDER?: string;
 }
 
 interface ImportMeta {

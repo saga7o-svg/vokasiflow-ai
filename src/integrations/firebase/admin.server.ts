@@ -7,12 +7,14 @@ import {
   type App,
   type ServiceAccount,
 } from "firebase-admin/app";
+import { getAppCheck, type AppCheck } from "firebase-admin/app-check";
 import { getAuth, type Auth } from "firebase-admin/auth";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 
 let _adminApp: App | undefined;
 let _adminAuth: Auth | undefined;
 let _adminDb: Firestore | undefined;
+let _adminAppCheck: AppCheck | undefined;
 
 function resolveServiceAccount(): ServiceAccount | null {
   const rawJson = process.env["FIREBASE_SERVICE_ACCOUNT_JSON"];
@@ -87,4 +89,11 @@ export function getAdminDb(): Firestore {
     _adminDb = getFirestore(getAdminApp());
   }
   return _adminDb;
+}
+
+export function getAdminAppCheck(): AppCheck {
+  if (!_adminAppCheck) {
+    _adminAppCheck = getAppCheck(getAdminApp());
+  }
+  return _adminAppCheck;
 }

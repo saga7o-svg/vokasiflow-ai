@@ -222,7 +222,7 @@ export async function resolveCallerAccess(
   recordFirestoreReads("resolveCallerAccess:profileFallback", 1);
   const prof = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
 
-  const email = (typeof prof?.["email"] === "string" && prof["email"]) || claimEmail || "";
+  const email = claimEmail || (typeof prof?.["email"] === "string" && prof["email"]) || "";
   const isSuperAdmin = isSuperAdminEmailValue(email);
   const isDemo = isDemoEmailValue(email);
   const isDemoAdmin = email.toLowerCase().trim() === "admin@example.com";

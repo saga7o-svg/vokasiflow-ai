@@ -14,12 +14,22 @@ export const getRouter = () => {
     },
   });
 
+  const ssrNonce =
+    typeof window === "undefined"
+      ? (
+          globalThis as Record<string, unknown> & {
+            __VOKASIFLOW_GET_CSP_NONCE__?: () => string | undefined;
+          }
+        ).__VOKASIFLOW_GET_CSP_NONCE__?.()
+      : undefined;
+
   const router = createRouter({
     routeTree,
     context: { queryClient },
     scrollRestoration: true,
     defaultPreload: "intent",
     defaultPreloadStaleTime: 1000 * 30, // Preload on hover/intent with 30s cache
+    ...(ssrNonce ? { ssr: { nonce: ssrNonce } } : {}),
   });
 
   return router;

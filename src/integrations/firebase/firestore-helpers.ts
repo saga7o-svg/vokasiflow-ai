@@ -77,7 +77,7 @@ export async function getUserRoleAndSchool(
     return {
       role,
       schoolId: data.school_id ?? claimSchool ?? null,
-      email: data.email || claimEmail,
+      email: claimEmail || data.email || "",
     };
   }
 

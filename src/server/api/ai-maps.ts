@@ -2,20 +2,27 @@ import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { extractMetadata } from "@/lib/meta-serializer";
-import { assertAdminCaller } from "./shared";
-import type { CompanyBranchDoc, StudentDoc } from "./types";
+import { assertRateLimit } from "@/server/security/rate-limit.server";
+import { isDemoEmail } from "./shared";
+
+const AI_WINDOW_MS = 10 * 60_000;
 
 export const analyzeCurriculumFn = createServerFn({ method: "POST" })
   .middleware([requireFirebaseAuth])
   .validator((input: unknown) =>
     z
       .object({
-        schoolId: z.string().min(1).optional(),
-        competency: z.string().trim().min(2),
+        schoolId: z.string().min(1).max(100).optional(),
+        competency: z.string().trim().min(2).max(200),
       })
       .parse(input),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const isDemo = isDemoEmail(context.claims?.email);
+    assertRateLimit(`ai:curriculum:${context.userId}`, {
+      maxRequests: isDemo ? 3 : 10,
+      windowMs: AI_WINDOW_MS,
+    });
     const { db, fetchDocsByIds } = await (await import("./context.server")).getOps();
     let schoolName = "SMK Vokasi Unggulan";
     if (data.schoolId) {
@@ -64,16 +71,21 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
   .validator((input: unknown) =>
     z
       .object({
-        companyId: z.string().min(1),
-        branchId: z.string().optional(),
-        branchName: z.string().optional(),
-        branchCity: z.string().optional(),
-        branchAddress: z.string().optional(),
-        requiredCompetency: z.string().trim().optional(),
+        companyId: z.string().min(1).max(100),
+        branchId: z.string().max(100).optional(),
+        branchName: z.string().max(200).optional(),
+        branchCity: z.string().max(200).optional(),
+        branchAddress: z.string().max(500).optional(),
+        requiredCompetency: z.string().trim().max(200).optional(),
       })
       .parse(input),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const isDemo = isDemoEmail(context.claims?.email);
+    assertRateLimit(`ai:nearest:${context.userId}`, {
+      maxRequests: isDemo ? 3 : 10,
+      windowMs: AI_WINDOW_MS,
+    });
     const { db, getCachedSchools } = await (await import("./context.server")).getOps();
     const [compSnap, allSchools] = await Promise.all([
       db.collection("companies").doc(data.companyId).get(),
@@ -310,12 +322,17 @@ export const getGoogleRoutePolylineFn = createServerFn({ method: "POST" })
   .validator((input: unknown) =>
     z
       .object({
-        origin: z.string().trim().min(2),
-        destination: z.string().trim().min(2),
+        origin: z.string().trim().min(2).max(300),
+        destination: z.string().trim().min(2).max(300),
       })
       .parse(input),
   )
-  .handler(async ({ data }) => {
+  .handler(async ({ data, context }) => {
+    const isDemo = isDemoEmail(context.claims?.email);
+    assertRateLimit(`maps:route:${context.userId}`, {
+      maxRequests: isDemo ? 10 : 30,
+      windowMs: AI_WINDOW_MS,
+    });
     const key = process.env["GOOGLE_MAPS_API_KEY"] || process.env["VITE_GOOGLE_MAPS_API_KEY"] || "";
     if (!key) {
       return { points: [], distanceKm: null, durationText: null };
@@ -451,14 +468,19 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
   .validator((input: unknown) =>
     z
       .object({
-        companyName: z.string().trim().min(2),
-        requirementNote: z.string().trim().min(2),
-        competency: z.string().trim().optional(),
-        specialSkillFilter: z.string().trim().optional(),
+        companyName: z.string().trim().min(2).max(200),
+        requirementNote: z.string().trim().min(2).max(1000),
+        competency: z.string().trim().max(200).optional(),
+        specialSkillFilter: z.string().trim().max(200).optional(),
       })
       .parse(input),
   )
   .handler(async ({ data, context }) => {
+    const isDemo = isDemoEmail(context.claims?.email);
+    assertRateLimit(`ai:matching:${context.userId}`, {
+      maxRequests: isDemo ? 3 : 10,
+      windowMs: AI_WINDOW_MS,
+    });
     const { db, resolveCallerAccess, fetchDocsByIds } = await (
       await import("./context.server")
     ).getOps();

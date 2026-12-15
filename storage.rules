@@ -1,0 +1,10 @@
+rules_version = '2';
+
+// Defense-in-depth: VokasiFlow AI does not access Cloud Storage directly from the client.
+service firebase.storage {
+  match /b/{bucket}/o {
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

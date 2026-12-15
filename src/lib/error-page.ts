@@ -37,7 +37,7 @@ export function renderErrorPage(errorDetail?: string): string {
       <p>Something went wrong on our end. You can try refreshing or head back home.</p>
       ${detailHtml}
       <div class="actions">
-        <button class="primary" onclick="location.reload()">Try again</button>
+        <a class="primary" href="">Try again</a>
         <a class="secondary" href="/">Go home</a>
       </div>
     </div>

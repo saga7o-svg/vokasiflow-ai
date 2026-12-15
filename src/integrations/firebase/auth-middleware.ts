@@ -8,9 +8,35 @@ export interface FirebaseAuthContext {
   claims: DecodedIdToken;
 }
 
+export async function verifyAppCheckIfEnforced(
+  getRequestHeader: (name: string) => string | undefined,
+): Promise<void> {
+  const enforce = process.env["ENFORCE_FIREBASE_APP_CHECK"] === "true";
+  const token = getRequestHeader("x-firebase-appcheck")?.trim();
+
+  if (!token) {
+    if (enforce) {
+      throw new Error("Forbidden: App Check verification failed");
+    }
+    return;
+  }
+
+  try {
+    const { getAdminAppCheck } = await import("./admin.server");
+    await getAdminAppCheck().verifyToken(token);
+  } catch (err) {
+    if (enforce) {
+      throw new Error("Forbidden: App Check verification failed");
+    }
+    console.warn("App Check token verification warning (monitor mode):", err);
+  }
+}
+
 export const requireFirebaseAuth = createMiddleware({ type: "function" }).server(
   async ({ next }) => {
     const { getRequestHeader } = await import("@tanstack/react-start/server");
+    await verifyAppCheckIfEnforced(getRequestHeader);
+
     const authHeader = getRequestHeader("authorization");
     if (!authHeader) {
       throw new Error("Unauthorized: No authorization header provided");

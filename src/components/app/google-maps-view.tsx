@@ -51,11 +51,7 @@ export function GoogleMapsView({
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<L.Map | null>(null);
 
-  const googleMapsKey = (
-    (typeof import.meta !== "undefined" && import.meta.env
-      ? (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)
-      : "") || ""
-  ).trim();
+  const googleMapsKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY ?? "").trim();
 
   const hasValidGoogleKey = Boolean(googleMapsKey && googleMapsKey.length > 10);
 

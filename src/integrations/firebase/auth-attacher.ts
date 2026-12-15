@@ -1,8 +1,8 @@
 import { createMiddleware } from "@tanstack/react-start";
-import { getFirebaseAuth } from "./client";
+import { getFirebaseAppCheckToken, getFirebaseAuth } from "./client";
 
 // Registered as global `functionMiddleware` in `src/start.ts`;
-// attaches the Firebase Auth ID token to TanStack Start serverFn RPC requests.
+// attaches the Firebase Auth ID token (and optional App Check token) to TanStack Start serverFn RPC requests.
 export const attachFirebaseAuth = createMiddleware({ type: "function" }).client(
   async ({ next }) => {
     if (typeof window === "undefined") {
@@ -10,9 +10,13 @@ export const attachFirebaseAuth = createMiddleware({ type: "function" }).client(
     }
     const auth = getFirebaseAuth();
     await auth.authStateReady();
-    const token = auth.currentUser ? await auth.currentUser.getIdToken() : null;
-    return next({
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
+    const [token, appCheckToken] = await Promise.all([
+      auth.currentUser ? auth.currentUser.getIdToken() : Promise.resolve(null),
+      getFirebaseAppCheckToken(),
+    ]);
+    const headers: Record<string, string> = {};
+    if (token) headers["Authorization"] = `Bearer ${token}`;
+    if (appCheckToken) headers["X-Firebase-AppCheck"] = appCheckToken;
+    return next({ headers });
   },
 );

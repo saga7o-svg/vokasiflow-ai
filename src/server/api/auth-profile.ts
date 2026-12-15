@@ -1,7 +1,11 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
+import {
+  requireFirebaseAuth,
+  verifyAppCheckIfEnforced,
+} from "@/integrations/firebase/auth-middleware";
 import { DUMMY_SCHOOLS } from "@/lib/demo-data";
+import { assertRateLimit, getClientIpFromHeaders } from "@/server/security/rate-limit.server";
 import { getErrCode, getErrMsg, isDemoEmail, isSuperAdminEmail } from "./shared";
 import type { ProfileDoc, SchoolDoc } from "./types";
 
@@ -24,7 +28,7 @@ export const getMe = createServerFn({ method: "GET" })
         ? claims["schoolId"]
         : null;
 
-    const userEmail = (profile?.["email"] as string | undefined) || claimEmail || "";
+    const userEmail = claimEmail || (profile?.["email"] as string | undefined) || "";
     const isSuperAdmin = isSuperAdminEmail(userEmail) || claims?.["isSuperAdmin"] === true;
     const isDemoAdmin = userEmail.toLowerCase() === "admin@example.com";
     const isDemoGuru = userEmail.toLowerCase() === "guru@example.com";
@@ -106,6 +110,10 @@ export const getMe = createServerFn({ method: "GET" })
   });
 
 export const listPublicSchools = createServerFn({ method: "GET" }).handler(async () => {
+  const { getRequestHeader } = await import("@tanstack/react-start/server");
+  const clientIp = getClientIpFromHeaders(getRequestHeader);
+  assertRateLimit(`public:schools:${clientIp}`, { maxRequests: 60, windowMs: 60_000 });
+
   try {
     const { getCachedSchools } = await (await import("./context.server")).getOps();
     const allSchools = await getCachedSchools();
@@ -150,20 +158,34 @@ export const registerTeacherAccount = createServerFn({ method: "POST" })
   .validator((input: unknown) =>
     z
       .object({
-        name: z.string().trim().min(2, "Nama minimal 2 karakter"),
-        email: z.string().trim().email("Format email tidak valid"),
-        password: z.string().min(6, "Password minimal 6 karakter"),
-        phone: z.string().trim().optional().default(""),
-        position: z.string().trim().optional().default("Guru Pembimbing Magang"),
-        schoolId: z.string().trim().optional().default(""),
+        name: z.string().trim().min(2, "Nama minimal 2 karakter").max(120),
+        email: z.string().trim().email("Format email tidak valid").max(160),
+        password: z.string().min(6, "Password minimal 6 karakter").max(72),
+        phone: z.string().trim().max(30).optional().default(""),
+        position: z.string().trim().max(120).optional().default("Guru Pembimbing Magang"),
+        schoolId: z.string().trim().max(100).optional().default(""),
       })
       .parse(input),
   )
   .handler(async ({ data }) => {
+    const { getRequestHeader } = await import("@tanstack/react-start/server");
+    await verifyAppCheckIfEnforced(getRequestHeader);
+
+    const clientIp = getClientIpFromHeaders(getRequestHeader);
+    assertRateLimit(`auth:register:ip:${clientIp}`, {
+      maxRequests: 5,
+      windowMs: 15 * 60_000,
+    });
+
+    const email = data.email.toLowerCase().trim();
+    assertRateLimit(`auth:register:email:${email}`, {
+      maxRequests: 3,
+      windowMs: 15 * 60_000,
+    });
+
     const { db, adminAuth, getCachedSchools, upsertFirebaseUserWithProfile } = await (
       await import("./context.server")
     ).getOps();
-    const email = data.email.toLowerCase().trim();
     const { name, password, schoolId } = data;
 
     // Prevent registering over protected admin accounts from public signup
@@ -257,11 +279,12 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
   .validator((input: unknown) =>
     z
       .object({
-        name: z.string().trim().min(2),
-        schoolId: z.string().min(1),
-        position: z.string().trim().min(2),
-        phone: z.string().trim().min(5),
-        email: z.string().trim().email().optional(),
+        name: z.string().trim().min(2).max(120),
+        schoolId: z.string().min(1).max(100),
+        position: z.string().trim().min(2).max(120),
+        phone: z.string().trim().min(5).max(30),
+        // Kept optional for client payload backwards compatibility; never trusted server-side.
+        email: z.string().trim().email().max(160).optional(),
       })
       .parse(input),
   )
@@ -274,6 +297,11 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
         "Akun Demo hanya memiliki akses lihat (View Only). Pengubahan data dinonaktifkan.",
       );
     }
+
+    assertRateLimit(`profile:update:${context.userId}`, {
+      maxRequests: 10,
+      windowMs: 10 * 60_000,
+    });
 
     const { db, adminAuth, recordFirestoreReads, getCachedSchools } = await (
       await import("./context.server")
@@ -293,8 +321,8 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
         : null;
 
     const email =
-      (typeof existing?.["email"] === "string" && existing["email"]) || claimEmail || "";
-    const isSuperAdmin = isSuperAdminEmail(email) || context.claims?.["isSuperAdmin"] === true;
+      claimEmail || (typeof existing?.["email"] === "string" && existing["email"]) || "";
+    const isSuperAdmin = isSuperAdminEmail(claimEmail) || context.claims?.["isSuperAdmin"] === true;
     const storedRole = typeof existing?.["role"] === "string" ? existing["role"].toUpperCase() : "";
     const isAdmin =
       isSuperAdmin ||
@@ -315,10 +343,11 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
       phone: data.phone,
       role: resolvedRole,
       status: (typeof existing?.["status"] === "string" ? existing["status"] : null) || "ACTIVE",
-      ...(data.email ? { email: data.email } : {}),
+      ...(claimEmail && !existing?.["email"] ? { email: claimEmail } : {}),
       ...(!existing?.["created_at"] ? { created_at: now } : {}),
       updated_at: now,
     };
+    void email;
 
     let resolvedSchoolId: string | null =
       (typeof existing?.["school_id"] === "string" ? existing["school_id"] : null) ??

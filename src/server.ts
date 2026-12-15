@@ -29,10 +29,19 @@ if (typeof g["createMiddleware"] !== "function") {
   g["createMiddleware"] = createMiddlewarePolyfill;
 }
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import {
+  buildContentSecurityPolicy,
+  generateCspNonce,
+  SECURITY_HEADERS,
+} from "./server/security/csp.server";
+
+const cspNonceStorage = new AsyncLocalStorage<string>();
+g["__VOKASIFLOW_GET_CSP_NONCE__"] = () => cspNonceStorage.getStore();
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -75,14 +84,14 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
-function attachSecurityHeaders(response: Response): Response {
+function attachSecurityHeaders(response: Response, nonce: string): Response {
   const headers = new Headers(response.headers);
-  if (!headers.has("X-Content-Type-Options")) headers.set("X-Content-Type-Options", "nosniff");
-  if (!headers.has("X-Frame-Options")) headers.set("X-Frame-Options", "DENY");
-  if (!headers.has("Referrer-Policy"))
-    headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
-  if (!headers.has("Permissions-Policy")) {
-    headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=()");
+  for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
+    if (!headers.has(key)) headers.set(key, value);
+  }
+  headers.delete("X-XSS-Protection");
+  if (!headers.has("Content-Security-Policy")) {
+    headers.set("Content-Security-Policy", buildContentSecurityPolicy(nonce));
   }
   return new Response(response.body, {
     status: response.status,
@@ -93,19 +102,22 @@ function attachSecurityHeaders(response: Response): Response {
 
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
-    try {
-      const handler = await getServerEntry();
-      const rawResponse = await handler.fetch(request, env, ctx);
-      const normalized = await normalizeCatastrophicSsrResponse(rawResponse);
-      return attachSecurityHeaders(normalized);
-    } catch (error: unknown) {
-      console.error(error);
-      const msg = error instanceof Error ? error.message : String(error);
-      const errResponse = new Response(renderErrorPage(msg), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
-      return attachSecurityHeaders(errResponse);
-    }
+    const nonce = generateCspNonce();
+    return cspNonceStorage.run(nonce, async () => {
+      try {
+        const handler = await getServerEntry();
+        const rawResponse = await handler.fetch(request, env, ctx);
+        const normalized = await normalizeCatastrophicSsrResponse(rawResponse);
+        return attachSecurityHeaders(normalized, nonce);
+      } catch (error: unknown) {
+        console.error(error);
+        const msg = error instanceof Error ? error.message : String(error);
+        const errResponse = new Response(renderErrorPage(msg), {
+          status: 500,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        });
+        return attachSecurityHeaders(errResponse, nonce);
+      }
+    });
   },
 };

@@ -7,6 +7,7 @@ import {
   DUMMY_SCHOOLS,
   DUMMY_STUDENTS,
 } from "@/lib/demo-data";
+import { assertRateLimit } from "@/server/security/rate-limit.server";
 import { isDemoEmail } from "./shared";
 import type { CompanyQuotaDoc, EvaluationDoc, StudentDoc } from "./types";
 
@@ -172,6 +173,7 @@ export const globalSearch = createServerFn({ method: "GET" })
   .middleware([requireFirebaseAuth])
   .validator((input: unknown) => z.object({ q: z.string().trim().max(80) }).parse(input))
   .handler(async ({ data, context }) => {
+    assertRateLimit(`search:${context.userId}`, { maxRequests: 60, windowMs: 60_000 });
     const cleanQ = data.q.replace(/[%_\\]/g, "").trim();
     if (cleanQ.length < 2) return { students: [], schools: [], companies: [] };
 

@@ -343,12 +343,8 @@ Kembalikan array JSON murni (tanpa markdown wrapper) berisi analisis urutan seko
 
   const googleMapsKey =
     (typeof process !== "undefined" && process.env
-      ? process.env["VITE_GOOGLE_MAPS_API_KEY"] || process.env["GOOGLE_MAPS_API_KEY"]
-      : "") ||
-    (typeof import.meta !== "undefined" && import.meta.env
-      ? (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)
-      : "") ||
-    "";
+      ? process.env["GOOGLE_MAPS_API_KEY"] || process.env["VITE_GOOGLE_MAPS_API_KEY"]
+      : "") || "";
 
   const originQuery = [params.companyAddress || params.companyName, params.companyCity, "Indonesia"]
     .filter(Boolean)
