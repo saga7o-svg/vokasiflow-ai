@@ -382,8 +382,9 @@ export function FinalCta() {
             src={illoCta}
             alt="Ilustrasi guru dan siswa meninjau dashboard magang bersama sekolah dan perusahaan mitra"
             loading="lazy"
-            width={1200}
-            height={800}
+            decoding="async"
+            width={800}
+            height={533}
             className="mx-auto w-full max-w-3xl"
           />
         </Reveal>

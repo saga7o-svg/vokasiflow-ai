@@ -318,6 +318,9 @@ function AuthPage() {
           <img
             src="/vokasi.png"
             alt="Logo Program Vokasi Sekolah"
+            width={36}
+            height={36}
+            decoding="async"
             className="h-9 w-9 shrink-0 object-contain rounded-xl"
           />
           <div>

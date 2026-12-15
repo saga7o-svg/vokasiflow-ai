@@ -55,6 +55,9 @@ export function Navbar() {
             <img
               src="/vokasi.png"
               alt="Logo Program Vokasi Sekolah"
+              width={28}
+              height={28}
+              decoding="async"
               className="h-7 w-7 shrink-0 object-contain rounded-lg"
             />
             <span className="truncate text-[15px] font-bold tracking-tight">

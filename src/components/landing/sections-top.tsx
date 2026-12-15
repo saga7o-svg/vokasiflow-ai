@@ -28,16 +28,20 @@ export function Hero() {
             src={illoSchool}
             alt=""
             aria-hidden
-            width={640}
-            height={640}
+            width={256}
+            height={256}
+            loading="lazy"
+            decoding="async"
             className="pointer-events-none absolute -top-4 -left-24 hidden w-32 opacity-80 xl:block"
           />
           <img
             src={illoIndustry}
             alt=""
             aria-hidden
-            width={640}
-            height={640}
+            width={256}
+            height={256}
+            loading="lazy"
+            decoding="async"
             className="pointer-events-none absolute -top-2 -right-28 hidden w-32 opacity-80 xl:block"
           />
           <Reveal className="flex justify-center">
