@@ -117,6 +117,7 @@ function AuthPage() {
 
   const { data: schools, isLoading: isSchoolsLoading } = useQuery({
     queryKey: ["public-schools-list"],
+    enabled: authMode === "register",
     queryFn: async () => {
       try {
         const res = await fetchPublicSchools();

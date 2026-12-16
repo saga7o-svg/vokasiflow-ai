@@ -1,14 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { Auth } from "firebase-admin/auth";
 import type { Firestore } from "firebase-admin/firestore";
-import { getOrFetch } from "@/server/cache/ttl-cache.server";
+import { getOrFetch } from "../../server/cache/ttl-cache.server.ts";
 import {
   commitInBatches,
   evaluationDocId,
   quotaDocId,
   type AppRole,
   type BatchOp,
-} from "./firestore-helpers";
+} from "./firestore-helpers.ts";
 
 const readCounters = new Map<string, number>();
 
@@ -218,9 +218,14 @@ export async function resolveCallerAccess(
     };
   }
 
-  const profSnap = await db.collection("profiles").doc(userId).get();
-  recordFirestoreReads("resolveCallerAccess:profileFallback", 1);
-  const prof = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
+  let prof: Record<string, unknown> | null = null;
+  try {
+    const profSnap = await db.collection("profiles").doc(userId).get();
+    recordFirestoreReads("resolveCallerAccess:profileFallback", 1);
+    prof = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
+  } catch (err) {
+    console.warn("resolveCallerAccess profile read fallback to claims:", err);
+  }
 
   const email = claimEmail || (typeof prof?.["email"] === "string" && prof["email"]) || "";
   const isSuperAdmin = isSuperAdminEmailValue(email);

@@ -36,9 +36,6 @@ export async function getOrFetch<T>(
   if (cached && cached.expiresAt > now) {
     return cached.value as T;
   }
-  if (cached) {
-    store.delete(key);
-  }
 
   const pending = inFlight.get(key);
   if (pending) {
@@ -50,6 +47,14 @@ export async function getOrFetch<T>(
       evictIfNeeded();
       store.set(key, { value, expiresAt: Date.now() + ttlMs });
       return value;
+    })
+    .catch((err) => {
+      const stale = store.get(key);
+      if (stale !== undefined) {
+        console.warn(`Cache refresh failed for "${key}", serving stale value:`, err);
+        return stale.value as T;
+      }
+      throw err;
     })
     .finally(() => {
       inFlight.delete(key);

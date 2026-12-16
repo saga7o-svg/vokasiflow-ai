@@ -181,6 +181,7 @@ export const updateUser = createServerFn({ method: "POST" })
       entity_id: data.id,
       detail: `${data.status} - ${data.role}`,
     });
+    await (await import("./context.server")).invalidateServerCaches(`me:${data.id}`);
 
     return { ok: true };
   });
@@ -250,6 +251,7 @@ export const deleteUser = createServerFn({ method: "POST" })
       entity_id: id,
       detail: "Hapus akun pengguna",
     });
+    await (await import("./context.server")).invalidateServerCaches(`me:${id}`);
 
     return { ok: true };
   });

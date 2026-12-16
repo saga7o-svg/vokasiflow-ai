@@ -1,9 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
-import {
-  requireFirebaseAuth,
-  verifyAppCheckIfEnforced,
-} from "@/integrations/firebase/auth-middleware";
+import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
 import { DUMMY_SCHOOLS } from "@/lib/demo-data";
 import { assertRateLimit, getClientIpFromHeaders } from "@/server/security/rate-limit.server";
 import { getErrCode, getErrMsg, isDemoEmail, isSuperAdminEmail } from "./shared";
@@ -12,14 +9,7 @@ import type { ProfileDoc, SchoolDoc } from "./types";
 export const getMe = createServerFn({ method: "GET" })
   .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
-    const { db, recordFirestoreReads, getCachedSchools } = await (
-      await import("./context.server")
-    ).getOps();
     const { userId, claims } = context;
-
-    const profSnap = await db.collection("profiles").doc(userId).get();
-    recordFirestoreReads("getMe:profile", 1);
-    const profile = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
 
     const claimEmail = typeof claims?.["email"] === "string" ? claims["email"] : "";
     const claimRole = typeof claims?.["role"] === "string" ? claims["role"].toUpperCase() : "";
@@ -27,86 +17,125 @@ export const getMe = createServerFn({ method: "GET" })
       typeof claims?.["schoolId"] === "string" && claims["schoolId"].length > 0
         ? claims["schoolId"]
         : null;
+    const claimName = typeof claims?.["name"] === "string" ? claims["name"] : "";
 
-    const userEmail = claimEmail || (profile?.["email"] as string | undefined) || "";
-    const isSuperAdmin = isSuperAdminEmail(userEmail) || claims?.["isSuperAdmin"] === true;
-    const isDemoAdmin = userEmail.toLowerCase() === "admin@example.com";
-    const isDemoGuru = userEmail.toLowerCase() === "guru@example.com";
-    const isDemo = isDemoAdmin || isDemoGuru || claims?.["isDemo"] === true;
+    // Zero-Firestore fast-path for demo accounts so Demo login works even under Firestore quota exhaustion.
+    const claimEmailLower = claimEmail.toLowerCase().trim();
+    if (isDemoEmail(claimEmail)) {
+      const isDemoAdmin = claimEmailLower === "admin@example.com";
+      const demoSchool = DUMMY_SCHOOLS[0];
+      return {
+        id: userId,
+        name: isDemoAdmin ? "Admin Pusat" : "Guru Pembimbing",
+        email: claimEmail,
+        phone: null,
+        position: isDemoAdmin ? "Administrator Demo" : "Guru Pembimbing Demo",
+        schoolId: isDemoAdmin ? null : (demoSchool?.id ?? "demo-school-001"),
+        schoolName: isDemoAdmin ? null : (demoSchool?.name ?? "SMK Negeri 1 Surabaya"),
+        status: "ACTIVE",
+        role: isDemoAdmin ? ("ADMIN" as const) : ("GURU" as const),
+        isSuperAdmin: false,
+        isDemo: true,
+      };
+    }
 
-    const storedRole = typeof profile?.["role"] === "string" ? profile["role"].toUpperCase() : "";
-    const hasAdminFlag =
-      isSuperAdmin ||
-      storedRole === "ADMIN" ||
-      storedRole === "SUPER_ADMIN" ||
-      claimRole === "ADMIN" ||
-      claimRole === "SUPER_ADMIN" ||
-      isDemoAdmin;
+    const { db, recordFirestoreReads, getCachedSchools, getOrFetch } = await (
+      await import("./context.server")
+    ).getOps();
 
-    const role: "SUPER_ADMIN" | "ADMIN" | "GURU" = isSuperAdmin
-      ? "SUPER_ADMIN"
-      : hasAdminFlag
-        ? "ADMIN"
-        : "GURU";
+    return getOrFetch(`me:${userId}`, 120_000, async () => {
+      let profile: Record<string, unknown> | null = null;
+      let profileReadOk = false;
+      try {
+        const profSnap = await db.collection("profiles").doc(userId).get();
+        recordFirestoreReads("getMe:profile", 1);
+        profile = profSnap.exists ? (profSnap.data() as Record<string, unknown>) : null;
+        profileReadOk = true;
+      } catch (err) {
+        console.warn("getMe profile read fallback to claims:", err);
+      }
 
-    let currentSchoolId = (profile?.["school_id"] as string | null | undefined) ?? claimSchoolId;
-    const cachedSchools = await getCachedSchools();
+      const userEmail = claimEmail || (profile?.["email"] as string | undefined) || "";
+      const isSuperAdmin = isSuperAdminEmail(userEmail) || claims?.["isSuperAdmin"] === true;
 
-    if (!currentSchoolId && (role === "GURU" || isDemoGuru)) {
-      const sorted = [...cachedSchools].sort((a, b) =>
-        (a.created_at || "").localeCompare(b.created_at || ""),
-      );
-      const firstDoc = sorted[0];
-      if (firstDoc) {
-        currentSchoolId = firstDoc.id;
-        const now = new Date().toISOString();
-        const initialFields: Record<string, unknown> = {
-          id: userId,
-          email: userEmail,
-          school_id: currentSchoolId,
-          updated_at: now,
-        };
-        if (!profSnap.exists) {
-          initialFields["role"] = role;
-          initialFields["status"] = "ACTIVE";
-          initialFields["name"] = typeof claims["name"] === "string" ? claims["name"] : "";
-          initialFields["created_at"] = now;
+      const storedRole = typeof profile?.["role"] === "string" ? profile["role"].toUpperCase() : "";
+      const hasAdminFlag =
+        isSuperAdmin ||
+        storedRole === "ADMIN" ||
+        storedRole === "SUPER_ADMIN" ||
+        claimRole === "ADMIN" ||
+        claimRole === "SUPER_ADMIN";
+
+      const role: "SUPER_ADMIN" | "ADMIN" | "GURU" = isSuperAdmin
+        ? "SUPER_ADMIN"
+        : hasAdminFlag
+          ? "ADMIN"
+          : "GURU";
+
+      let currentSchoolId = (profile?.["school_id"] as string | null | undefined) ?? claimSchoolId;
+      let schoolName: string | null = null;
+
+      if (Boolean(currentSchoolId) || role === "GURU") {
+        try {
+          const cachedSchools = await getCachedSchools();
+          if (!currentSchoolId && role === "GURU" && profileReadOk) {
+            const sorted = [...cachedSchools].sort((a, b) =>
+              (a.created_at || "").localeCompare(b.created_at || ""),
+            );
+            const firstDoc = sorted[0];
+            if (firstDoc) {
+              currentSchoolId = firstDoc.id;
+              const now = new Date().toISOString();
+              const initialFields: Record<string, unknown> = {
+                id: userId,
+                email: userEmail,
+                school_id: currentSchoolId,
+                updated_at: now,
+              };
+              if (!profile) {
+                initialFields["role"] = role;
+                initialFields["status"] = "ACTIVE";
+                initialFields["name"] = claimName;
+                initialFields["created_at"] = now;
+              }
+              await db.collection("profiles").doc(userId).set(initialFields, { merge: true });
+            }
+          }
+
+          if (currentSchoolId) {
+            schoolName = cachedSchools.find((s) => s.id === currentSchoolId)?.name ?? null;
+            if (!schoolName) {
+              const schoolSnap = await db.collection("schools").doc(currentSchoolId).get();
+              recordFirestoreReads("getMe:schoolFallback", 1);
+              schoolName = (schoolSnap.data()?.["name"] as string | undefined) ?? null;
+            }
+          }
+        } catch (err) {
+          console.warn("getMe school lookup fallback:", err);
         }
-        await db.collection("profiles").doc(userId).set(initialFields, { merge: true });
       }
-    }
 
-    let schoolName: string | null = null;
-    if (currentSchoolId) {
-      schoolName = cachedSchools.find((s) => s.id === currentSchoolId)?.name ?? null;
-      if (!schoolName) {
-        const schoolSnap = await db.collection("schools").doc(currentSchoolId).get();
-        recordFirestoreReads("getMe:schoolFallback", 1);
-        schoolName = (schoolSnap.data()?.["name"] as string | undefined) ?? null;
-      }
-    }
-
-    return {
-      id: userId,
-      name:
-        (profile?.["name"] as string | undefined) ||
-        (isSuperAdmin
-          ? "Super Admin (saga7o)"
-          : isDemoAdmin
-            ? "Admin Pusat"
-            : isDemoGuru
-              ? "Guru Pembimbing"
-              : ""),
-      email: userEmail,
-      phone: (profile?.["phone"] as string | null | undefined) ?? null,
-      position: (profile?.["position"] as string | null | undefined) ?? null,
-      schoolId: currentSchoolId ?? null,
-      schoolName,
-      status: (profile?.["status"] as string | undefined) ?? "ACTIVE",
-      role,
-      isSuperAdmin,
-      isDemo,
-    };
+      return {
+        id: userId,
+        name:
+          (profile?.["name"] as string | undefined) ||
+          claimName ||
+          (isSuperAdmin
+            ? "Super Admin (saga7o)"
+            : role === "ADMIN"
+              ? "Administrator"
+              : "Guru Pembimbing"),
+        email: userEmail,
+        phone: (profile?.["phone"] as string | null | undefined) ?? null,
+        position: (profile?.["position"] as string | null | undefined) ?? null,
+        schoolId: currentSchoolId ?? null,
+        schoolName,
+        status: (profile?.["status"] as string | undefined) ?? "ACTIVE",
+        role,
+        isSuperAdmin,
+        isDemo: claims?.["isDemo"] === true,
+      };
+    });
   });
 
 export const listPublicSchools = createServerFn({ method: "GET" }).handler(async () => {
@@ -169,6 +198,7 @@ export const registerTeacherAccount = createServerFn({ method: "POST" })
   )
   .handler(async ({ data }) => {
     const { getRequestHeader } = await import("@tanstack/react-start/server");
+    const { verifyAppCheckIfEnforced } = await import("@/server/security/app-check.server");
     await verifyAppCheckIfEnforced(getRequestHeader);
 
     const clientIp = getClientIpFromHeaders(getRequestHeader);
@@ -376,6 +406,7 @@ export const updateTeacherProfileFn = createServerFn({ method: "POST" })
         isDemo: false,
         isSuperAdmin,
       });
+      await (await import("./context.server")).invalidateServerCaches(`me:${context.userId}`);
     } catch (err: unknown) {
       throw new Error(getErrMsg(err, "Gagal memperbarui profil guru."));
     }

@@ -19,18 +19,31 @@ export const listStudents = createServerFn({ method: "GET" })
     const caller = await resolveCallerAccess(db, context.userId, context.claims);
 
     let studentRows: StudentDoc[];
-    if (caller.isAdmin) {
-      studentRows = await fetchAllDocs<Omit<StudentDoc, "id">>(db, "students");
-    } else if (caller.schoolId) {
-      const snap = await db.collection("students").where("school_id", "==", caller.schoolId).get();
-      studentRows = snap.docs.map((d) => ({ ...(d.data() as Omit<StudentDoc, "id">), id: d.id }));
-    } else {
-      studentRows = [];
+    let cachedSchools: Awaited<ReturnType<typeof getCachedSchools>>;
+    try {
+      if (caller.isAdmin) {
+        studentRows = await fetchAllDocs<Omit<StudentDoc, "id">>(db, "students");
+      } else if (caller.schoolId) {
+        const snap = await db
+          .collection("students")
+          .where("school_id", "==", caller.schoolId)
+          .get();
+        studentRows = snap.docs.map((d) => ({ ...(d.data() as Omit<StudentDoc, "id">), id: d.id }));
+      } else {
+        studentRows = [];
+      }
+
+      studentRows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+      cachedSchools = await getCachedSchools();
+    } catch (err) {
+      const msg = getErrMsg(err);
+      if (/RESOURCE_EXHAUSTED|Quota exceeded/i.test(msg)) {
+        throw new Error(
+          "Kuota pembacaan harian Firestore sementara penuh. Silakan coba lagi setelah reset kuota harian atau gunakan akun Demo.",
+        );
+      }
+      throw err;
     }
-
-    studentRows.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-
-    const cachedSchools = await getCachedSchools();
     const schoolMap = new Map(cachedSchools.map((s) => [s.id, s]));
 
     interface StudentMeta {
