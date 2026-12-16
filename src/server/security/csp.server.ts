@@ -20,7 +20,7 @@ export function buildContentSecurityPolicy(nonce: string): string {
     "font-src 'self' https://fonts.gstatic.com data:",
     "img-src 'self' data: https: blob:",
     "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firebaseappcheck.googleapis.com https://*.firebaseapp.com https://apis.google.com https://accounts.google.com https://www.google.com https://www.recaptcha.net",
-    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://www.recaptcha.net",
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://maps.google.com https://www.recaptcha.net",
     "object-src 'none'",
     "frame-ancestors 'none'",
     "base-uri 'self'",

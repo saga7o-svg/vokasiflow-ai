@@ -56,7 +56,7 @@ export function GoogleMapsView({
   const hasValidGoogleKey = Boolean(googleMapsKey && googleMapsKey.length > 10);
 
   const [activeEngine, setActiveEngine] = useState<"GOOGLE_OFFICIAL" | "LEAFLET_INTERACTIVE">(
-    hasValidGoogleKey ? "GOOGLE_OFFICIAL" : "LEAFLET_INTERACTIVE",
+    "GOOGLE_OFFICIAL",
   );
   const [tileLayerType, setTileLayerType] = useState<"STREET" | "SATELLITE" | "DARK">("STREET");
   const [liveRouteData, setLiveRouteData] = useState<{
@@ -117,14 +117,18 @@ export function GoogleMapsView({
     return raw;
   })();
 
-  // Official Google Maps Embed API URLs
-  const googleMapsEmbedUrl = destinationName
-    ? `https://www.google.com/maps/embed/v1/directions?key=${googleMapsKey}&origin=${encodeURIComponent(
-        originQuery,
-      )}&destination=${encodeURIComponent(destQuery)}&mode=driving`
-    : `https://www.google.com/maps/embed/v1/place?key=${googleMapsKey}&q=${encodeURIComponent(
-        originQuery,
-      )}`;
+  // Official Google Maps Embed API (when client key is set) or keyless Google Maps embed fallback
+  const googleMapsEmbedUrl = hasValidGoogleKey
+    ? destinationName
+      ? `https://www.google.com/maps/embed/v1/directions?key=${googleMapsKey}&origin=${encodeURIComponent(
+          originQuery,
+        )}&destination=${encodeURIComponent(destQuery)}&mode=driving`
+      : `https://www.google.com/maps/embed/v1/place?key=${googleMapsKey}&q=${encodeURIComponent(
+          originQuery,
+        )}`
+    : destinationName
+      ? `https://maps.google.com/maps?saddr=${encodeURIComponent(originQuery)}&daddr=${encodeURIComponent(destQuery)}&hl=id&output=embed`
+      : `https://maps.google.com/maps?q=${encodeURIComponent(originQuery)}&hl=id&z=14&output=embed`;
 
   // Web deep-link for Google Maps navigation app
   const googleMapsWebDirUrl = destinationName
@@ -198,7 +202,7 @@ export function GoogleMapsView({
 
   // 2. Interactive Leaflet Map Rendering
   useEffect(() => {
-    if (activeEngine === "GOOGLE_OFFICIAL" && hasValidGoogleKey) {
+    if (activeEngine === "GOOGLE_OFFICIAL") {
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -368,28 +372,26 @@ export function GoogleMapsView({
 
         {/* Engine Switcher */}
         <div className="flex items-center gap-1 bg-background/90 p-1 rounded-xl border border-border text-xs font-semibold">
-          {hasValidGoogleKey && (
-            <button
-              type="button"
-              onClick={() => setActiveEngine("GOOGLE_OFFICIAL")}
-              className={cn(
-                "flex items-center gap-1 px-3 py-1.5 rounded-lg transition-all",
-                activeEngine === "GOOGLE_OFFICIAL"
-                  ? "bg-primary text-primary-foreground shadow-sm font-bold"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Google Maps Resmi</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={() => setActiveEngine("GOOGLE_OFFICIAL")}
+            className={cn(
+              "flex items-center gap-1 px-3 py-1.5 rounded-lg transition-all",
+              activeEngine === "GOOGLE_OFFICIAL"
+                ? "bg-primary text-primary-foreground shadow-sm font-bold"
+                : "text-muted-foreground hover:text-foreground",
+            )}
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>Google Maps</span>
+          </button>
 
           <button
             type="button"
             onClick={() => setActiveEngine("LEAFLET_INTERACTIVE")}
             className={cn(
               "flex items-center gap-1 px-3 py-1.5 rounded-lg transition-all",
-              activeEngine === "LEAFLET_INTERACTIVE" || !hasValidGoogleKey
+              activeEngine === "LEAFLET_INTERACTIVE"
                 ? "bg-primary text-primary-foreground shadow-sm font-bold"
                 : "text-muted-foreground hover:text-foreground",
             )}
@@ -476,7 +478,7 @@ export function GoogleMapsView({
 
       {/* Map Display Viewport */}
       <div className="relative w-full h-[390px] sm:h-[450px] bg-muted/10 overflow-hidden">
-        {activeEngine === "GOOGLE_OFFICIAL" && hasValidGoogleKey ? (
+        {activeEngine === "GOOGLE_OFFICIAL" ? (
           <iframe
             key={`${originQuery}-${destQuery}`}
             title="Official Google Maps Platform"

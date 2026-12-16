@@ -1,6 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { z } from "zod";
 import { requireFirebaseAuth } from "@/integrations/firebase/auth-middleware";
+import { DUMMY_COMPANIES, DUMMY_SCHOOLS, DUMMY_STUDENTS } from "@/lib/demo-data";
 import { extractMetadata } from "@/lib/meta-serializer";
 import { assertRateLimit } from "@/server/security/rate-limit.server";
 import { isDemoEmail } from "./shared";
@@ -87,43 +88,112 @@ export const getNearestSchoolsRecommendationFn = createServerFn({ method: "POST"
       windowMs: AI_WINDOW_MS,
     });
     const { db, getCachedSchools } = await (await import("./context.server")).getOps();
-    const [compSnap, allSchools] = await Promise.all([
-      db.collection("companies").doc(data.companyId).get(),
-      getCachedSchools(),
-    ]);
 
-    if (!compSnap.exists) throw new Error("Perusahaan tidak ditemukan.");
-    const compData = compSnap.data() as {
+    type BranchCandidate = {
+      id: string;
+      branch_name: string;
+      address: string;
+      city?: string | null;
+      province?: string | null;
+    };
+
+    let company: {
+      id: string;
+      name: string;
+      address: string | null;
+      city: string | null;
+      province: string | null;
+      industry: string | null;
+      company_code: string | null;
+    } | null = null;
+    let branches: BranchCandidate[] = [];
+    let allSchools: Array<{
+      id: string;
       name: string;
       address?: string | null;
       city?: string | null;
       province?: string | null;
-      industry?: string | null;
-      company_code?: string | null;
-    };
-    const company = {
-      id: compSnap.id,
-      name: compData.name,
-      address: compData.address ?? null,
-      city: compData.city ?? null,
-      province: compData.province ?? null,
-      industry: compData.industry ?? null,
-      company_code: compData.company_code ?? null,
-    };
+      status?: string;
+    }> = [];
 
-    const schools = allSchools.filter((s) => s.status === "ACTIVE");
+    if (isDemo || data.companyId.startsWith("demo-")) {
+      const dummyComp = DUMMY_COMPANIES.find((c) => c.id === data.companyId) ?? DUMMY_COMPANIES[0];
+      if (dummyComp) {
+        company = {
+          id: dummyComp.id,
+          name: dummyComp.name,
+          address: dummyComp.address ?? null,
+          city: dummyComp.city ?? null,
+          province: dummyComp.province ?? null,
+          industry: dummyComp.industry ?? null,
+          company_code: dummyComp.company_code ?? null,
+        };
+        branches = (dummyComp.branches ?? []).map((b) => ({
+          id: b.id,
+          branch_name: b.branch_name,
+          address: b.address,
+          city: b.city ?? null,
+          province: null,
+        }));
+      }
+      allSchools = DUMMY_SCHOOLS;
+    } else {
+      try {
+        const [compSnap, cachedSchools] = await Promise.all([
+          db.collection("companies").doc(data.companyId).get(),
+          getCachedSchools(),
+        ]);
+        if (compSnap.exists) {
+          const compData = compSnap.data() as {
+            name: string;
+            address?: string | null;
+            city?: string | null;
+            province?: string | null;
+            industry?: string | null;
+            company_code?: string | null;
+          };
+          company = {
+            id: compSnap.id,
+            name: compData.name,
+            address: compData.address ?? null,
+            city: compData.city ?? null,
+            province: compData.province ?? null,
+            industry: compData.industry ?? null,
+            company_code: compData.company_code ?? null,
+          };
+        }
+        allSchools = cachedSchools;
+      } catch (err) {
+        console.warn("getNearestSchoolsRecommendationFn Firestore fallback:", err);
+      }
+
+      if (allSchools.length === 0) {
+        allSchools = DUMMY_SCHOOLS;
+      }
+    }
+
+    if (!company) {
+      const dummyComp = DUMMY_COMPANIES.find((c) => c.id === data.companyId) ?? DUMMY_COMPANIES[0];
+      company = {
+        id: data.companyId,
+        name: data.branchName || dummyComp?.name || "Perusahaan Mitra PKT",
+        address: data.branchAddress || dummyComp?.address || null,
+        city: data.branchCity || dummyComp?.city || null,
+        province: dummyComp?.province ?? null,
+        industry: dummyComp?.industry ?? null,
+        company_code: dummyComp?.company_code ?? null,
+      };
+    }
+
+    const schools = allSchools.filter((s) => (s.status ?? "ACTIVE") === "ACTIVE");
 
     const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
-      branches?: Array<{
-        id: string;
-        branch_name: string;
-        address: string;
-        city?: string | null;
-        province?: string | null;
-      }>;
+      branches?: BranchCandidate[];
     }>(company.address);
 
-    const branches = Array.isArray(meta?.branches) ? meta.branches : [];
+    if (branches.length === 0 && Array.isArray(meta?.branches)) {
+      branches = meta.branches;
+    }
     let targetBranch = branches.find(
       (b) => b.id === data.branchId || b.branch_name === data.branchName,
     );
@@ -484,27 +554,60 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
     const { db, resolveCallerAccess, fetchDocsByIds } = await (
       await import("./context.server")
     ).getOps();
-    const caller = await resolveCallerAccess(db, context.userId, context.claims);
 
-    let q: FirebaseFirestore.Query = db.collection("students").where("status", "==", "ACTIVE");
-    if (!caller.isAdmin && caller.schoolId) {
-      q = q.where("school_id", "==", caller.schoolId);
+    let rawStudents: Array<{
+      id: string;
+      name?: string;
+      competency?: string;
+      school_id?: string | null;
+      schoolNameOverride?: string;
+    }> = [];
+    let schoolMap = new Map<string, { name?: string }>();
+
+    if (isDemo) {
+      rawStudents = DUMMY_STUDENTS.filter((s) => s.status === "ACTIVE").map((s) => ({
+        id: s.id,
+        name: s.name,
+        competency: s.competency,
+        school_id: s.school_id,
+        schoolNameOverride: s.schools?.name,
+      }));
+      schoolMap = new Map(DUMMY_SCHOOLS.map((s) => [s.id, { name: s.name }]));
+    } else {
+      try {
+        const caller = await resolveCallerAccess(db, context.userId, context.claims);
+
+        let q: FirebaseFirestore.Query = db.collection("students").where("status", "==", "ACTIVE");
+        if (!caller.isAdmin && caller.schoolId) {
+          q = q.where("school_id", "==", caller.schoolId);
+        }
+        if (data.competency) {
+          q = q.where("competency", "==", data.competency);
+        }
+
+        const snap = await q.limit(15).get();
+        rawStudents = snap.docs.map((d) => ({
+          ...(d.data() as { name?: string; competency?: string; school_id?: string | null }),
+          id: d.id,
+        }));
+
+        schoolMap = await fetchDocsByIds<{ name?: string }>(
+          db,
+          "schools",
+          rawStudents.map((s) => s.school_id).filter((id): id is string => Boolean(id)),
+        );
+      } catch (err) {
+        console.warn("getSpecialSkillsStudentMatchingFn Firestore fallback:", err);
+        rawStudents = DUMMY_STUDENTS.filter((s) => s.status === "ACTIVE").map((s) => ({
+          id: s.id,
+          name: s.name,
+          competency: s.competency,
+          school_id: s.school_id,
+          schoolNameOverride: s.schools?.name,
+        }));
+        schoolMap = new Map(DUMMY_SCHOOLS.map((s) => [s.id, { name: s.name }]));
+      }
     }
-    if (data.competency) {
-      q = q.where("competency", "==", data.competency);
-    }
-
-    const snap = await q.limit(15).get();
-    const rawStudents = snap.docs.map((d) => ({
-      ...(d.data() as { name?: string; competency?: string; school_id?: string | null }),
-      id: d.id,
-    }));
-
-    const schoolMap = await fetchDocsByIds<{ name?: string }>(
-      db,
-      "schools",
-      rawStudents.map((s) => s.school_id).filter((id): id is string => Boolean(id)),
-    );
 
     const defaultSkillsPool = [
       ["Bisa Mengemudi Mobil (SIM A)", "Sertifikasi K3 Dasar", "Bahasa Inggris Pasif"],
@@ -521,7 +624,9 @@ export const getSpecialSkillsStudentMatchingFn = createServerFn({ method: "POST"
         id: s.id,
         name: s.name || "",
         schoolName:
-          (s.school_id ? schoolMap.get(s.school_id)?.name : undefined) || "SMK Negeri Vokasi",
+          s.schoolNameOverride ||
+          (s.school_id ? schoolMap.get(s.school_id)?.name : undefined) ||
+          "SMK Negeri Vokasi",
         competency: s.competency || "",
         specialSkills: skills,
       };

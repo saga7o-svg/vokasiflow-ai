@@ -35,6 +35,7 @@ describe("csp.server", () => {
     assert.ok(csp.includes("form-action 'self'"));
     assert.ok(csp.includes("https://firebaseappcheck.googleapis.com"));
     assert.ok(csp.includes("https://accounts.google.com"));
+    assert.ok(csp.includes("https://maps.google.com"));
     assert.ok(csp.includes("https://www.recaptcha.net"));
   });
 

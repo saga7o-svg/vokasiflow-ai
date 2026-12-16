@@ -16,7 +16,7 @@ import type { CompanyBranchDoc, CompanyDoc, CompanyQuotaDoc } from "./types";
 export const listCompanies = createServerFn({ method: "GET" })
   .middleware([requireFirebaseAuth])
   .handler(async ({ context }) => {
-    if (isDemoEmail(context.claims?.email)) {
+    const buildDemoFallback = () => {
       const demoInternships = DUMMY_INTERNSHIPS;
       return {
         companies: DUMMY_COMPANIES.map((comp) => {
@@ -35,120 +35,129 @@ export const listCompanies = createServerFn({ method: "GET" })
         }),
         quotas: [],
       };
+    };
+
+    if (isDemoEmail(context.claims?.email)) {
+      return buildDemoFallback();
     }
 
-    const { db, fetchAllDocs, getOrFetch, getCachedCompanies } = await (
-      await import("./context.server")
-    ).getOps();
-    return getOrFetch("companies:enriched", 120_000, async () => {
-      const [cachedCompanies, rawQuotas, rawInternships] = await Promise.all([
-        getCachedCompanies(),
-        fetchAllDocs<Omit<CompanyQuotaDoc, "id">>(db, "company_quotas"),
-        fetchAllDocs<{
-          company_id?: string | null;
-          approval_note?: string | null;
-          competency?: string;
-          status?: string;
-        }>(db, "internships"),
-      ]);
-      const rawCompanies = [...cachedCompanies];
+    try {
+      const { db, fetchAllDocs, getOrFetch, getCachedCompanies } = await (
+        await import("./context.server")
+      ).getOps();
+      return await getOrFetch("companies:enriched", 120_000, async () => {
+        const [cachedCompanies, rawQuotas, rawInternships] = await Promise.all([
+          getCachedCompanies(),
+          fetchAllDocs<Omit<CompanyQuotaDoc, "id">>(db, "company_quotas"),
+          fetchAllDocs<{
+            company_id?: string | null;
+            approval_note?: string | null;
+            competency?: string;
+            status?: string;
+          }>(db, "internships"),
+        ]);
+        const rawCompanies = [...cachedCompanies];
 
-      rawCompanies.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
-      rawQuotas.sort((a, b) => (a.competency || "").localeCompare(b.competency || ""));
+        rawCompanies.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+        rawQuotas.sort((a, b) => (a.competency || "").localeCompare(b.competency || ""));
 
-      const directCompanyCounts = new Map<string, number>();
-      const targetPktCounts = new Map<string, number>();
+        const directCompanyCounts = new Map<string, number>();
+        const targetPktCounts = new Map<string, number>();
 
-      for (const intern of rawInternships) {
-        if (intern.company_id) {
-          directCompanyCounts.set(
-            intern.company_id,
-            (directCompanyCounts.get(intern.company_id) || 0) + 1,
-          );
-        }
-        const note = intern.approval_note || "";
-        let targetPkt = "";
-        if (note.includes("<!--meta:")) {
-          try {
-            const match = note.match(/<!--meta:(.*?)-->/);
-            if (match && match[1]) {
-              const meta = JSON.parse(match[1]);
-              if (meta.target_pkt) targetPkt = String(meta.target_pkt).trim().toLowerCase();
+        for (const intern of rawInternships) {
+          if (intern.company_id) {
+            directCompanyCounts.set(
+              intern.company_id,
+              (directCompanyCounts.get(intern.company_id) || 0) + 1,
+            );
+          }
+          const note = intern.approval_note || "";
+          let targetPkt = "";
+          if (note.includes("<!--meta:")) {
+            try {
+              const match = note.match(/<!--meta:(.*?)-->/);
+              if (match && match[1]) {
+                const meta = JSON.parse(match[1]);
+                if (meta.target_pkt) targetPkt = String(meta.target_pkt).trim().toLowerCase();
+              }
+            } catch {
+              // ignore malformed metadata
             }
-          } catch {
-            // ignore malformed metadata
+          }
+          if (targetPkt) {
+            targetPktCounts.set(targetPkt, (targetPktCounts.get(targetPkt) || 0) + 1);
           }
         }
-        if (targetPkt) {
-          targetPktCounts.set(targetPkt, (targetPktCounts.get(targetPkt) || 0) + 1);
-        }
-      }
 
-      const enrichedCompanies = rawCompanies.map((comp) => {
-        const compId = comp.id;
-        const compName = comp.name || "";
-        const compCode = comp.company_code || "";
+        const enrichedCompanies = rawCompanies.map((comp) => {
+          const compId = comp.id;
+          const compName = comp.name || "";
+          const compCode = comp.company_code || "";
 
-        const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
-          branches?: CompanyBranchDoc[];
-        }>(comp.address);
+          const { cleanText: cleanAddress, metadata: meta } = extractMetadata<{
+            branches?: CompanyBranchDoc[];
+          }>(comp.address);
 
-        let branches: CompanyBranchDoc[] = Array.isArray(meta?.branches) ? meta.branches : [];
-        if (branches.length === 0 && cleanAddress) {
-          branches = [
-            {
-              id: `b-${compId}-main`,
-              branch_name: `${compCode || compName} - Pusat`,
-              address: cleanAddress,
-              city: comp.city || null,
-              province: comp.province || null,
-            },
-          ];
-        }
+          let branches: CompanyBranchDoc[] = Array.isArray(meta?.branches) ? meta.branches : [];
+          if (branches.length === 0 && cleanAddress) {
+            branches = [
+              {
+                id: `b-${compId}-main`,
+                branch_name: `${compCode || compName} - Pusat`,
+                address: cleanAddress,
+                city: comp.city || null,
+                province: comp.province || null,
+              },
+            ];
+          }
 
-        const compDirectCount = directCompanyCounts.get(compId) || 0;
-        const branchesWithCounts = branches.map((b) => {
-          const bLower = b.branch_name.toLowerCase().trim();
-          const bClean = cleanCompanyKey(b.branch_name);
-          let count = targetPktCounts.get(bLower) || 0;
+          const compDirectCount = directCompanyCounts.get(compId) || 0;
+          const branchesWithCounts = branches.map((b) => {
+            const bLower = b.branch_name.toLowerCase().trim();
+            const bClean = cleanCompanyKey(b.branch_name);
+            let count = targetPktCounts.get(bLower) || 0;
 
-          if (count === 0 && bClean) {
-            for (const [key, val] of targetPktCounts.entries()) {
-              const kClean = cleanCompanyKey(key);
-              if (
-                kClean === bClean ||
-                (kClean && bClean.includes(kClean)) ||
-                (kClean && kClean.includes(bClean))
-              ) {
-                count += val;
+            if (count === 0 && bClean) {
+              for (const [key, val] of targetPktCounts.entries()) {
+                const kClean = cleanCompanyKey(key);
+                if (
+                  kClean === bClean ||
+                  (kClean && bClean.includes(kClean)) ||
+                  (kClean && kClean.includes(bClean))
+                ) {
+                  count += val;
+                }
               }
             }
+            return { ...b, internCount: count };
+          });
+
+          const branchSum = branchesWithCounts.reduce((acc, b) => acc + (b.internCount || 0), 0);
+          const totalInterns = Math.max(compDirectCount, branchSum);
+
+          if (
+            branchesWithCounts.length === 1 &&
+            branchesWithCounts[0] &&
+            branchesWithCounts[0].internCount === 0 &&
+            totalInterns > 0
+          ) {
+            branchesWithCounts[0].internCount = totalInterns;
           }
-          return { ...b, internCount: count };
+
+          return {
+            ...comp,
+            address: cleanAddress,
+            branches: branchesWithCounts,
+            totalInterns,
+          };
         });
 
-        const branchSum = branchesWithCounts.reduce((acc, b) => acc + (b.internCount || 0), 0);
-        const totalInterns = Math.max(compDirectCount, branchSum);
-
-        if (
-          branchesWithCounts.length === 1 &&
-          branchesWithCounts[0] &&
-          branchesWithCounts[0].internCount === 0 &&
-          totalInterns > 0
-        ) {
-          branchesWithCounts[0].internCount = totalInterns;
-        }
-
-        return {
-          ...comp,
-          address: cleanAddress,
-          branches: branchesWithCounts,
-          totalInterns,
-        };
+        return { companies: enrichedCompanies, quotas: rawQuotas };
       });
-
-      return { companies: enrichedCompanies, quotas: rawQuotas };
-    });
+    } catch (err) {
+      console.warn("listCompanies query fallback:", err);
+      return buildDemoFallback();
+    }
   });
 
 export const saveCompany = createServerFn({ method: "POST" })

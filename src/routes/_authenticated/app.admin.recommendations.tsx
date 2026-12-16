@@ -32,6 +32,7 @@ import {
   getSpecialSkillsStudentMatchingFn,
 } from "@/lib/api.functions";
 import type { NearestSchoolRecommendationResult, SpecialSkillMatchCandidate } from "@/lib/gemini";
+import { toast } from "sonner";
 const LazyGoogleMapsView = lazy(() =>
   import("@/components/app/google-maps-view").then((m) => ({
     default: m.GoogleMapsView,
@@ -128,6 +129,11 @@ function SmartMatchingPage() {
         setSelectedSchoolForMap(firstSchool);
       }
     },
+    onError: (err) => {
+      toast.error(
+        err instanceof Error ? err.message : "Gagal memuat rekomendasi sekolah terdekat.",
+      );
+    },
   });
 
   // State Tab 2: Special Skills Candidate Matching
@@ -150,6 +156,11 @@ function SmartMatchingPage() {
     },
     onSuccess: (data) => {
       setSkillCandidates(data);
+    },
+    onError: (err) => {
+      toast.error(
+        err instanceof Error ? err.message : "Gagal mencocokkan kandidat kemampuan khusus.",
+      );
     },
   });
 
@@ -227,6 +238,8 @@ function SmartMatchingPage() {
                     onChange={(e) => {
                       const cId = e.target.value;
                       setSelectedCompanyId(cId);
+                      setSelectedSchoolForMap(null);
+                      setNearestResult(null);
                       const targetC = companies.find((c) => c.id === cId);
                       const firstBranch = targetC?.branches?.[0];
                       if (firstBranch) {
@@ -253,7 +266,11 @@ function SmartMatchingPage() {
                   </label>
                   <select
                     value={selectedBranchId}
-                    onChange={(e) => setSelectedBranchId(e.target.value)}
+                    onChange={(e) => {
+                      setSelectedBranchId(e.target.value);
+                      setSelectedSchoolForMap(null);
+                      setNearestResult(null);
+                    }}
                     className="w-full rounded-xl border border-border bg-background px-3 py-2.5 text-sm font-medium text-foreground focus:ring-2 focus:ring-primary/20 outline-none"
                     disabled={currentBranches.length === 0}
                   >
@@ -323,12 +340,38 @@ function SmartMatchingPage() {
               </div>
             </div>
 
+            {nearestMutation.isError && (
+              <Card className="border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+                {nearestMutation.error instanceof Error
+                  ? nearestMutation.error.message
+                  : "Gagal memuat rekomendasi sekolah terdekat."}
+              </Card>
+            )}
+
             {/* Google Maps Interactive View & Results Grid */}
-            {nearestResult && (
+            {(currentCompany || nearestResult) && (
               <div className="space-y-6" id="map-section">
                 {/* 1. Google Maps View Component */}
                 {(() => {
-                  const activeRec = selectedSchoolForMap || nearestResult.recommendations[0];
+                  const activeRec =
+                    selectedSchoolForMap || nearestResult?.recommendations?.[0] || null;
+                  const mapCompanyName =
+                    nearestResult?.company.name || currentCompany?.name || "Perusahaan Mitra";
+                  const mapBranchName =
+                    nearestResult?.branch?.name || currentBranch?.branch_name || "Pusat";
+                  const mapOriginAddress =
+                    nearestResult?.branch?.address ||
+                    nearestResult?.company.address ||
+                    currentBranch?.address ||
+                    currentCompany?.address ||
+                    undefined;
+                  const mapOriginCity =
+                    nearestResult?.branch?.city ||
+                    nearestResult?.company.city ||
+                    currentBranch?.city ||
+                    currentCompany?.city ||
+                    undefined;
+
                   const mapFallback = (
                     <div className="h-[460px] w-full rounded-2xl border border-border bg-softgray/40 flex items-center justify-center text-xs text-muted-foreground animate-pulse">
                       Memuat peta interaktif &amp; rute...
@@ -337,15 +380,9 @@ function SmartMatchingPage() {
                   return isClient ? (
                     <Suspense fallback={mapFallback}>
                       <LazyGoogleMapsView
-                        originName={`${nearestResult.company.name} (${nearestResult.branch?.name || "Pusat"})`}
-                        originAddress={
-                          nearestResult.branch?.address ||
-                          nearestResult.company.address ||
-                          undefined
-                        }
-                        originCity={
-                          nearestResult.branch?.city || nearestResult.company.city || undefined
-                        }
+                        originName={`${mapCompanyName} (${mapBranchName})`}
+                        originAddress={mapOriginAddress}
+                        originCity={mapOriginCity}
                         originCoords={activeRec?.originCoords}
                         destinationName={activeRec?.schoolName}
                         destinationAddress={activeRec?.schoolAddress || activeRec?.schoolName}
@@ -361,159 +398,165 @@ function SmartMatchingPage() {
                   );
                 })()}
 
-                {/* 2. Results Header */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
-                  <h3 className="text-base font-bold text-foreground flex items-center gap-2">
-                    <Navigation className="h-5 w-5 text-emerald-600" />
-                    Hasil Rekomendasi Sekolah Terdekat untuk {nearestResult.company.name}{" "}
-                    {nearestResult.branch?.name ? `(${nearestResult.branch.name})` : ""}
-                  </h3>
-                  <span className="text-xs text-muted-foreground font-medium bg-softgray px-3 py-1 rounded-full">
-                    Lokasi Cabang PKT:{" "}
-                    {nearestResult.branch?.city || nearestResult.company.city || "Pusat"}
-                  </span>
-                </div>
+                {/* 2. Results Header & Cards Grid */}
+                {nearestResult && (
+                  <>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2">
+                      <h3 className="text-base font-bold text-foreground flex items-center gap-2">
+                        <Navigation className="h-5 w-5 text-emerald-600" />
+                        Hasil Rekomendasi Sekolah Terdekat untuk {nearestResult.company.name}{" "}
+                        {nearestResult.branch?.name ? `(${nearestResult.branch.name})` : ""}
+                      </h3>
+                      <span className="text-xs text-muted-foreground font-medium bg-softgray px-3 py-1 rounded-full">
+                        Lokasi Cabang PKT:{" "}
+                        {nearestResult.branch?.city || nearestResult.company.city || "Pusat"}
+                      </span>
+                    </div>
 
-                {/* 3. Cards Grid */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {nearestResult.recommendations.map((sch, i) => {
-                    const isSelectedOnMap =
-                      selectedSchoolForMap?.schoolId === sch.schoolId ||
-                      (!selectedSchoolForMap && i === 0);
+                    {/* 3. Cards Grid */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {nearestResult.recommendations.map((sch, i) => {
+                        const isSelectedOnMap =
+                          selectedSchoolForMap?.schoolId === sch.schoolId ||
+                          (!selectedSchoolForMap && i === 0);
 
-                    const dirUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
-                      `${nearestResult.company.name} ${nearestResult.branch?.address || ""} ${nearestResult.branch?.city || ""}`,
-                    )}&destination=${encodeURIComponent(sch.schoolName)}&travelmode=driving`;
+                        const dirUrl = `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(
+                          `${nearestResult.company.name} ${nearestResult.branch?.address || ""} ${nearestResult.branch?.city || ""}`,
+                        )}&destination=${encodeURIComponent(sch.schoolName)}&travelmode=driving`;
 
-                    return (
-                      <div
-                        key={sch.schoolId || i}
-                        className={cn(
-                          "rounded-2xl border bg-background p-5 shadow-sm space-y-4 transition-all",
-                          isSelectedOnMap
-                            ? "border-primary ring-2 ring-primary/20 shadow-md"
-                            : "border-border hover:border-primary/40",
-                        )}
-                      >
-                        <div className="flex items-start justify-between">
-                          <div className="flex items-center gap-3">
-                            <div
-                              className={cn(
-                                "grid h-10 w-10 shrink-0 place-items-center rounded-xl font-bold text-base transition-colors",
-                                isSelectedOnMap
-                                  ? "bg-primary text-primary-foreground"
-                                  : "bg-primary/10 text-primary",
-                              )}
-                            >
-                              {i + 1}
+                        return (
+                          <div
+                            key={sch.schoolId || i}
+                            className={cn(
+                              "rounded-2xl border bg-background p-5 shadow-sm space-y-4 transition-all",
+                              isSelectedOnMap
+                                ? "border-primary ring-2 ring-primary/20 shadow-md"
+                                : "border-border hover:border-primary/40",
+                            )}
+                          >
+                            <div className="flex items-start justify-between">
+                              <div className="flex items-center gap-3">
+                                <div
+                                  className={cn(
+                                    "grid h-10 w-10 shrink-0 place-items-center rounded-xl font-bold text-base transition-colors",
+                                    isSelectedOnMap
+                                      ? "bg-primary text-primary-foreground"
+                                      : "bg-primary/10 text-primary",
+                                  )}
+                                >
+                                  {i + 1}
+                                </div>
+                                <div>
+                                  <h4 className="font-bold text-base text-foreground flex items-center gap-2">
+                                    <span>{sch.schoolName}</span>
+                                    {isSelectedOnMap && (
+                                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
+                                        Aktif di Peta
+                                      </span>
+                                    )}
+                                  </h4>
+                                  <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
+                                    <MapPin className="h-3.5 w-3.5 text-primary" />
+                                    <span>± {sch.estimatedDistanceKm} km dari lokasi cabang</span>
+                                    <span>•</span>
+                                    <Clock className="h-3.5 w-3.5" />
+                                    <span>~{sch.travelTimeMinutes} menit</span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="text-right">
+                                <span className="text-xs text-muted-foreground block font-medium">
+                                  Match Score
+                                </span>
+                                <span className="text-lg font-black text-primary">
+                                  {sch.matchScore}%
+                                </span>
+                              </div>
                             </div>
-                            <div>
-                              <h4 className="font-bold text-base text-foreground flex items-center gap-2">
-                                <span>{sch.schoolName}</span>
-                                {isSelectedOnMap && (
-                                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-primary/10 text-primary border border-primary/20">
-                                    Aktif di Peta
-                                  </span>
+
+                            {/* AI Reasoning */}
+                            <div className="bg-softgray/60 p-3.5 rounded-xl text-xs space-y-1.5 border border-border/50">
+                              <div className="flex items-center gap-1.5 font-bold text-foreground">
+                                <Sparkles className="h-3.5 w-3.5 text-primary" />
+                                <span>Analisis Kesesuaian Lokasi AI:</span>
+                              </div>
+                              <p className="text-muted-foreground leading-relaxed">
+                                {sch.aiReasoning}
+                              </p>
+                            </div>
+
+                            {/* Action Buttons for Google Maps */}
+                            <div className="flex items-center gap-2 pt-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSelectedSchoolForMap(sch);
+                                  document
+                                    .getElementById("map-section")
+                                    ?.scrollIntoView({ behavior: "smooth" });
+                                }}
+                                className={cn(
+                                  "flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border",
+                                  isSelectedOnMap
+                                    ? "bg-primary text-primary-foreground border-primary"
+                                    : "bg-card hover:bg-muted text-foreground border-border",
                                 )}
-                              </h4>
-                              <div className="flex items-center gap-2 text-xs text-muted-foreground mt-0.5">
-                                <MapPin className="h-3.5 w-3.5 text-primary" />
-                                <span>± {sch.estimatedDistanceKm} km dari lokasi cabang</span>
-                                <span>•</span>
-                                <Clock className="h-3.5 w-3.5" />
-                                <span>~{sch.travelTimeMinutes} menit</span>
+                              >
+                                <Compass className="h-3.5 w-3.5" />
+                                <span>
+                                  {isSelectedOnMap
+                                    ? "Sedang Ditampilkan di Peta"
+                                    : "Tampilkan Rute di Peta"}
+                                </span>
+                              </button>
+
+                              <a
+                                href={dirUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-all"
+                                title="Buka navigasi Google Maps di tab baru"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5 text-primary" />
+                                <span className="hidden sm:inline">Google Maps</span>
+                              </a>
+                            </div>
+
+                            {/* Footer Info */}
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-xs">
+                              <div className="flex items-center gap-2">
+                                <span className="text-muted-foreground">Kelayakan Logistik:</span>
+                                <span
+                                  className={cn(
+                                    "px-2 py-0.5 rounded-full text-[10px] font-bold border",
+                                    sch.logisticalFeasibility === "EXCELLENT"
+                                      ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
+                                      : sch.logisticalFeasibility === "GOOD"
+                                        ? "bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
+                                        : "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
+                                  )}
+                                >
+                                  {sch.logisticalFeasibility}
+                                </span>
+                              </div>
+
+                              <div className="flex items-center gap-1 text-muted-foreground">
+                                <Users className="h-3.5 w-3.5" />
+                                <span>
+                                  Saran Kuota:{" "}
+                                  <strong className="text-foreground">
+                                    {sch.recommendedInternSlots} Siswa
+                                  </strong>
+                                </span>
                               </div>
                             </div>
                           </div>
-
-                          <div className="text-right">
-                            <span className="text-xs text-muted-foreground block font-medium">
-                              Match Score
-                            </span>
-                            <span className="text-lg font-black text-primary">
-                              {sch.matchScore}%
-                            </span>
-                          </div>
-                        </div>
-
-                        {/* AI Reasoning */}
-                        <div className="bg-softgray/60 p-3.5 rounded-xl text-xs space-y-1.5 border border-border/50">
-                          <div className="flex items-center gap-1.5 font-bold text-foreground">
-                            <Sparkles className="h-3.5 w-3.5 text-primary" />
-                            <span>Analisis Kesesuaian Lokasi AI:</span>
-                          </div>
-                          <p className="text-muted-foreground leading-relaxed">{sch.aiReasoning}</p>
-                        </div>
-
-                        {/* Action Buttons for Google Maps */}
-                        <div className="flex items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSelectedSchoolForMap(sch);
-                              document
-                                .getElementById("map-section")
-                                ?.scrollIntoView({ behavior: "smooth" });
-                            }}
-                            className={cn(
-                              "flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border",
-                              isSelectedOnMap
-                                ? "bg-primary text-primary-foreground border-primary"
-                                : "bg-card hover:bg-muted text-foreground border-border",
-                            )}
-                          >
-                            <Compass className="h-3.5 w-3.5" />
-                            <span>
-                              {isSelectedOnMap
-                                ? "Sedang Ditampilkan di Peta"
-                                : "Tampilkan Rute di Peta"}
-                            </span>
-                          </button>
-
-                          <a
-                            href={dirUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="flex items-center justify-center gap-1 px-3 py-2 rounded-xl text-xs font-bold bg-muted hover:bg-muted/80 text-foreground border border-border transition-all"
-                            title="Buka navigasi Google Maps di tab baru"
-                          >
-                            <ExternalLink className="h-3.5 w-3.5 text-primary" />
-                            <span className="hidden sm:inline">Google Maps</span>
-                          </a>
-                        </div>
-
-                        {/* Footer Info */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border/60 text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="text-muted-foreground">Kelayakan Logistik:</span>
-                            <span
-                              className={cn(
-                                "px-2 py-0.5 rounded-full text-[10px] font-bold border",
-                                sch.logisticalFeasibility === "EXCELLENT"
-                                  ? "bg-emerald-100 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800"
-                                  : sch.logisticalFeasibility === "GOOD"
-                                    ? "bg-blue-100 text-blue-800 border-blue-300 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800"
-                                    : "bg-amber-100 text-amber-800 border-amber-300 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800",
-                              )}
-                            >
-                              {sch.logisticalFeasibility}
-                            </span>
-                          </div>
-
-                          <div className="flex items-center gap-1 text-muted-foreground">
-                            <Users className="h-3.5 w-3.5" />
-                            <span>
-                              Saran Kuota:{" "}
-                              <strong className="text-foreground">
-                                {sch.recommendedInternSlots} Siswa
-                              </strong>
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
               </div>
             )}
           </div>
